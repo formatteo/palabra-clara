@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d10">
+<title>Palabra Clara - Videollamada con subtítulos</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#15191f; --text:#ffffff; --muted:#a9b1bc;
+    --accent:#2f9e5b; --accent2:#1f6fd1; --danger:#d93a3a; --sub:#ffe45c;
+    --cap-size:36px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;}
+  body{overscroll-behavior:none}
+  .screen{display:none;min-height:100%;flex-direction:column}
+  .screen.on{display:flex}
+  .center{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:22px;padding:28px;text-align:center}
+  h1{font-size:34px;line-height:1.15}
+  p.lead{font-size:20px;color:var(--muted);max-width:520px;line-height:1.4}
+  button{font:inherit;border:0;border-radius:18px;cursor:pointer;color:#fff}
+  .big{width:100%;max-width:520px;padding:26px 20px;font-size:28px;font-weight:700;background:var(--accent)}
+  .big.blue{background:var(--accent2)}
+  .mid{padding:16px 18px;font-size:20px;font-weight:600;background:#2a313b}
+  .mid.green{background:var(--accent)}
+  .linkbox{width:100%;max-width:520px;background:var(--panel);border-radius:14px;padding:16px;font-size:18px;word-break:break-all}
+  .row{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;width:100%;max-width:520px}
+  .row > button{flex:1}
+  .status{font-size:18px;color:var(--muted)}
+  .err{color:#ff8a8a}
+
+  /* Pantalla de llamada */
+  #call{height:100dvh;min-height:0}
+  .videos{position:relative;background:#000;flex:0 0 auto;height:42dvh}
+  .videos.guest{height:38dvh}
+  #remoteVideo{width:100%;height:100%;object-fit:cover;background:#000}
+  #localVideo{position:absolute;right:10px;bottom:10px;width:26%;max-width:150px;aspect-ratio:3/4;object-fit:cover;
+    border-radius:12px;border:2px solid rgba(255,255,255,.6);background:#222;transform:scaleX(-1)}
+  #tapAudio{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:none;background:var(--accent2);padding:16px 22px;font-size:22px}
+  .captions{flex:1;min-height:0;overflow-y:auto;padding:16px 18px;background:#000;display:flex;flex-direction:column;justify-content:flex-end}
+  .captions .line{font-size:var(--cap-size);line-height:1.25;font-weight:700;color:var(--text);margin:6px 0}
+  .captions .line.old{color:#8d96a3;font-weight:600}
+  .captions .interim{font-size:var(--cap-size);line-height:1.25;font-weight:700;color:var(--sub);min-height:1.25em}
+  .captions .hint{font-size:22px;color:var(--muted)}
+  .bar{display:flex;gap:10px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--panel);align-items:center}
+  .bar button{padding:14px 16px;font-size:22px;font-weight:700;background:#2a313b;min-width:64px}
+  .bar .hang{background:var(--danger);margin-left:auto}
+  .bar .sizeLbl{font-size:16px;color:var(--muted)}
+  .pill{position:absolute;left:10px;top:10px;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:999px;font-size:15px}
+  .pill.ok{color:#7ee2a2}.pill.bad{color:#ff9b9b}
+</style>
+</head>
+<body>
+
+<!-- Inicio: quien habla crea la llamada -->
+<section id="home" class="screen on">
+  <div class="center">
+    <h1>Palabra Clara</h1>
+    <p class="lead">Videollamada donde la otra persona <b>lee en pantalla</b> lo que usted dice.</p>
+    <button class="big" id="btnHost">Iniciar llamada</button>
+    <p class="status" id="homeStatus"></p>
+  </div>
+</section>
+
+<!-- Quien habla: esperando que entre la otra persona -->
+<section id="waiting" class="screen">
+  <div class="center">
+    <h1>Envíe este enlace</h1>
+    <div class="linkbox" id="linkBox">…</div>
+    <div class="row">
+      <button class="mid green" id="btnShare">Compartir enlace</button>
+      <button class="mid" id="btnCopy">Copiar enlace</button>
+    </div>
+    <p class="status" id="waitStatus">Preparando…</p>
+    <button class="mid" id="btnCancel">Cancelar</button>
+  </div>
+</section>
+
+<!-- Quien lee: entra con un toque -->
+<section id="join" class="screen">
+  <div class="center">
+    <h1>Videollamada con subtítulos</h1>
+    <button class="big blue" id="btnJoin">Entrar a la llamada</button>
+    <p class="status" id="joinStatus"></p>
+  </div>
+</section>
+
+<!-- Llamada -->
+<section id="call" class="screen">
+  <div class="videos" id="videos">
+    <video id="remoteVideo" autoplay playsinline></video>
+    <video id="localVideo" autoplay playsinline muted></video>
+    <span class="pill" id="pill"></span>
+    <button id="tapAudio">Tocar para activar sonido</button>
+  </div>
+  <div class="captions" id="captions"></div>
+  <div class="bar" id="bar"></div>
+</section>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Configuración ----------
+  const ID_PREFIX = 'teleo-cl-';          // prefijo para no chocar con otras salas del servidor público
+  const LANG = 'es-CL';                   // idioma del reconocimiento de voz
+  const MAX_LINES = 6;                    // líneas visibles en pantalla de quien lee
+  const PEER_OPTS = {
+    config: { iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+      // Para redes móviles restrictivas, agregar aquí un servidor TURN propio:
+      // { urls: 'turn:SU_SERVIDOR:3478', username: 'USUARIO', credential: 'CLAVE' }
+    ]}
+  };
+
+  // ---------- Utilidades ----------
+  const $ = id => document.getElementById(id);
+  const show = id => { document.querySelectorAll('.screen').forEach(s => s.classList.remove('on')); $(id).classList.add('on'); };
+  const store = {
+    get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+    set(k, v){ try { localStorage.setItem(k, v); } catch {} }
+  };
+  function newCode(){
+    const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+    let s = ''; const r = new Uint32Array(6); crypto.getRandomValues(r);
+    for (const n of r) s += a[n % a.length];
+    return s;
+  }
+
+  let peer = null, call = null, conn = null, localStream = null, wakeLock = null;
+  let role = null; // 'host' (habla) | 'guest' (lee)
+
+  async function getMedia(){
+    return navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+  }
+
+  function mediaError(e){
+    const n = (e && e.name) || '';
+    if (!/^https?:$/.test(location.protocol) || !window.isSecureContext || !navigator.mediaDevices) return 'Este archivo se abrió desde el teléfono, no desde internet. Abra la app desde su enlace https en Chrome.';
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'Permiso de cámara o micrófono denegado. En Chrome toque el candado junto a la dirección y permita Cámara y Micrófono. (' + n + ')';
+    if (n === 'NotFoundError') return 'No se encontró cámara o micrófono. (' + n + ')';
+    if (n === 'NotReadableError') return 'Otra app está usando la cámara o el micrófono. Ciérrela e intente de nuevo. (' + n + ')';
+    return 'Sin acceso a cámara o micrófono. (' + (n || 'error desconocido') + ')';
+  }
+
+  async function keepAwake(){
+    try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && role) keepAwake(); });
+
+  function attachRemote(stream){
+    const v = $('remoteVideo');
+    v.srcObject = stream;
+    const p = v.play();
+    if (p && p.catch) p.catch(() => { $('tapAudio').style.display = 'block'; });
+  }
+  $('tapAudio').onclick = () => { $('remoteVideo').play().catch(()=>{}); $('tapAudio').style.display = 'none'; };
+
+  function setPill(text, ok){ const p = $('pill'); p.textContent = text; p.className = 'pill ' + (ok ? 'ok' : 'bad'); }
+
+  function hangUp(){
+    stopRecognition();
+    try { conn && conn.close(); } catch {}
+    try { call && call.close(); } catch {}
+    try { peer && peer.destroy(); } catch {}
+    if (localStream) localStream.getTracks().forEach(t => t.stop());
+    try { wakeLock && wakeLock.release(); } catch {}
+    peer = call = conn = localStream = wakeLock = null;
+    const wasGuest = role === 'guest';
+    role = null;
+    $('captions').innerHTML = '';
+    if (wasGuest) { show('join'); $('joinStatus').textContent = 'Llamada terminada.'; }
+    else { history.replaceState(null, '', location.pathname); show('home'); }
+  }
+
+  // =========================================================
+  //  QUIEN HABLA (anfitrión): crea sala, transcribe y envía texto
+  // =========================================================
+  let rec = null, wantRec = false, lastFinal = '';
+
+  async function startHost(attempt = 0){
+    role = 'host';
+    $('homeStatus').textContent = 'Pidiendo acceso a cámara y micrófono…';
+    try { if (!localStream) localStream = await getMedia(); }
+    catch (e) { role = null; $('homeStatus').innerHTML = '<span class="err">' + mediaError(e) + '</span>'; return; }
+
+    const code = newCode();
+    const link = location.origin + location.pathname + '?sala=' + code;
+    $('linkBox').textContent = link;
+    $('waitStatus').textContent = 'Conectando con el servidor…';
+    show('waiting');
+
+    peer = new Peer(ID_PREFIX + code, PEER_OPTS);
+    peer.on('open', () => { $('waitStatus').textContent = 'Esperando que la otra persona abra el enlace…'; });
+    peer.on('error', err => {
+      if (err.type === 'unavailable-id' && attempt < 3) { try { peer.destroy(); } catch {} startHost(attempt + 1); return; }
+      $('waitStatus').innerHTML = '<span class="err">Error de conexión: ' + err.type + '</span>';
+    });
+    peer.on('disconnected', () => { try { peer.reconnect(); } catch {} });
+
+    peer.on('connection', c => {
+      conn = c;
+      conn.on('open', () => { setPill('Subtítulos conectados', true); });
+      conn.on('close', () => setPill('Subtítulos desconectados', false));
+    });
+
+    peer.on('call', incoming => {
+      if (call) { try { call.close(); } catch {} }
+      call = incoming;
+      call.answer(localStream);
+      call.on('stream', s => { enterCallHost(); attachRemote(s); });
+      call.on('close', () => { if (role === 'host') hangUp(); });
+    });
+
+    $('btnShare').onclick = async () => {
+      const txt = 'Entra a la videollamada con subtítulos: ' + link;
+      if (navigator.share) { try { await navigator.share({ title: 'Palabra Clara', text: txt, url: link }); return; } catch {} }
+      try { await navigator.clipboard.writeText(link); $('btnShare').textContent = 'Enlace copiado'; } catch {}
+    };
+    $('btnCopy').onclick = async () => {
+      try { await navigator.clipboard.writeText(link); $('btnCopy').textContent = 'Copiado'; }
+      catch { $('btnCopy').textContent = 'Copie el enlace manualmente'; }
+    };
+  }
+
+  function enterCallHost(){
+    if ($('call').classList.contains('on')) return;
+    $('videos').classList.remove('guest');
+    $('localVideo').srcObject = localStream;
+    $('captions').innerHTML = '<div class="hint">Lo que usted dice aparece aquí y en la pantalla de la otra persona.</div><div class="interim" id="interim"></div>';
+    $('captions').style.setProperty('--cap-size', '24px');
+    $('bar').innerHTML = '';
+    const mute = document.createElement('button'); mute.textContent = 'Silenciar';
+    mute.onclick = () => {
+      const t = localStream.getAudioTracks()[0]; if (!t) return;
+      t.enabled = !t.enabled; mute.textContent = t.enabled ? 'Silenciar' : 'Activar mic';
+      if (t.enabled) startRecognition(); else stopRecognition();
+    };
+    const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
+    $('bar').append(mute, hang);
+    show('call');
+    keepAwake();
+    startRecognition();
+  }
+
+  function send(msg){ if (conn && conn.open) { try { conn.send(msg); } catch {} } }
+
+  function hostShowFinal(text){
+    const cap = $('captions'), interim = $('interim');
+    const d = document.createElement('div'); d.className = 'line'; d.textContent = text;
+    cap.insertBefore(d, interim);
+    const lines = cap.querySelectorAll('.line');
+    if (lines.length > MAX_LINES) lines[0].remove();
+    cap.scrollTop = cap.scrollHeight;
+  }
+
+  function startRecognition(){
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { setPill('Este navegador no transcribe voz. Use Chrome.', false); return; }
+    wantRec = true;
+    if (rec) return;
+    rec = new SR();
+    rec.lang = LANG;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i], t = r[0].transcript.trim();
+        if (!t) continue;
+        if (r.isFinal) {
+          if (t !== lastFinal) { lastFinal = t; hostShowFinal(t); send({ t: 'final', text: t }); }
+        } else interim += (interim ? ' ' : '') + t;
+      }
+      const el = $('interim'); if (el) el.textContent = interim;
+      send({ t: 'interim', text: interim });
+    };
+    rec.onerror = e => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        wantRec = false; setPill('Transcripción bloqueada: revise el permiso de micrófono', false);
+      } else if (e.error === 'audio-capture') {
+        setPill('El micrófono está ocupado; reintentando…', false);
+      } else if (e.error === 'network') {
+        setPill('Transcripción sin internet; reintentando…', false);
+      }
+    };
+    rec.onend = () => {
+      if (wantRec && role === 'host') setTimeout(() => { try { startRecRaw(); } catch {} }, 300);
+      else rec = null;
+    };
+    startRecRaw();
+  }
+
+  // Intenta usar la pista de audio de la llamada (Chrome reciente); si no, usa el micrófono directo.
+  function startRecRaw(){
+    const track = localStream && localStream.getAudioTracks()[0];
+    try { track ? rec.start(track) : rec.start(); }
+    catch (e) { try { rec.start(); } catch {} }
+  }
+
+  function stopRecognition(){
+    wantRec = false;
+    try { rec && rec.stop(); } catch {}
+    rec = null;
+    send({ t: 'interim', text: '' });
+  }
+
+  // =========================================================
+  //  QUIEN LEE (invitada): entra con un toque y ve subtítulos grandes
+  // =========================================================
+  let capSize = parseInt(store.get('teleo-cap', '36'), 10) || 36;
+  function applySize(){
+    capSize = Math.max(22, Math.min(72, capSize));
+    document.documentElement.style.setProperty('--cap-size', capSize + 'px');
+    store.set('teleo-cap', String(capSize));
+  }
+
+  async function startGuest(code){
+    role = 'guest';
+    $('joinStatus').textContent = 'Pidiendo acceso a cámara y micrófono…';
+    try { if (!localStream) localStream = await getMedia(); }
+    catch (e) { role = null; $('joinStatus').innerHTML = '<span class="err">' + mediaError(e) + '</span>'; return; }
+    $('joinStatus').textContent = 'Conectando…';
+
+    peer = new Peer(PEER_OPTS);
+    peer.on('error', err => {
+      const msg = err.type === 'peer-unavailable' ? 'La llamada aún no está abierta o ya terminó.' : 'Error de conexión: ' + err.type;
+      $('joinStatus').innerHTML = '<span class="err">' + msg + '</span>';
+      if (role === 'guest' && !$('call').classList.contains('on')) { try { peer.destroy(); } catch {} role = null; }
+    });
+    peer.on('open', () => {
+      const hostId = ID_PREFIX + code;
+      conn = peer.connect(hostId, { reliable: true });
+      conn.on('data', onCaption);
+      conn.on('open', () => setPill('Subtítulos activos', true));
+      conn.on('close', () => setPill('Subtítulos desconectados', false));
+
+      call = peer.call(hostId, localStream);
+      call.on('stream', s => { enterCallGuest(); attachRemote(s); });
+      call.on('close', () => { if (role === 'guest') hangUp(); });
+    });
+  }
+
+  function enterCallGuest(){
+    if ($('call').classList.contains('on')) return;
+    $('videos').classList.add('guest');
+    $('localVideo').srcObject = localStream;
+    $('captions').style.removeProperty('--cap-size');
+    $('captions').innerHTML = '<div class="interim" id="interim"></div>';
+    applySize();
+    $('bar').innerHTML = '';
+    const minus = document.createElement('button'); minus.textContent = 'A−'; minus.setAttribute('aria-label', 'Letra más chica');
+    const plus = document.createElement('button'); plus.textContent = 'A+'; plus.setAttribute('aria-label', 'Letra más grande');
+    const lbl = document.createElement('span'); lbl.className = 'sizeLbl'; lbl.textContent = 'Tamaño de letra';
+    minus.onclick = () => { capSize -= 4; applySize(); };
+    plus.onclick = () => { capSize += 4; applySize(); };
+    const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
+    $('bar').append(minus, plus, lbl, hang);
+    show('call');
+    keepAwake();
+  }
+
+  function onCaption(msg){
+    if (!msg || typeof msg.text !== 'string') return;
+    const cap = $('captions'), interim = $('interim'); if (!interim) return;
+    if (msg.t === 'final') {
+      cap.querySelectorAll('.line').forEach(l => l.classList.add('old'));
+      const d = document.createElement('div'); d.className = 'line'; d.textContent = msg.text;
+      cap.insertBefore(d, interim);
+      const lines = cap.querySelectorAll('.line');
+      if (lines.length > MAX_LINES) lines[0].remove();
+      interim.textContent = '';
+    } else {
+      interim.textContent = msg.text;
+    }
+    cap.scrollTop = cap.scrollHeight;
+  }
+
+  // ---------- Arranque ----------
+  $('btnHost').onclick = () => startHost();
+  $('btnCancel').onclick = hangUp;
+  const params = new URLSearchParams(location.search);
+  const sala = (params.get('sala') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (sala) { show('join'); $('btnJoin').onclick = () => startGuest(sala); }
+  if (!/^https?:$/.test(location.protocol) || !window.isSecureContext) {
+    $('homeStatus').innerHTML = '<span class="err">Este archivo se abrió desde el teléfono, no desde internet. Abra la app desde su enlace https en Chrome.</span>';
+  }
+})();
+</script>
+</body>
+</html>
