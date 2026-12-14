@@ -13,4 +13,9 @@ Requisitos: Chrome (Android) y abrir la app desde su enlace https.
 - Reconocimiento de voz en el teléfono cuando Chrome lo permite; si no, servicio de Google (se indica en pantalla).
 - Subtítulos mostrados solo como texto plano y con largo máximo.
 
-Respaldo de la versión anterior: rama `respaldo-v1.5`.
+Respaldos: ramas `respaldo-v1.5` y `respaldo-v2.0`.
+
+## v2.1
+
+- Si no llegan subtítulos en 12 s, prueba otras formas de reconocimiento y muestra una línea de diagnóstico.
+- Botón «Solo texto»: libera el micrófono de la llamada para que el reconocimiento funcione; la otra persona lee, pero no escucha la voz.

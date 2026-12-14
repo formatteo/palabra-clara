@@ -79,7 +79,7 @@
     if (localStream) localStream.getTracks().forEach(t => t.stop());
     try { wakeLock && wakeLock.release(); } catch {}
     peer = call = conn = localStream = wakeLock = null;
-    authorizedPeer = null;
+    authorizedPeer = null; textOnly = false; audioSender = null; everResult = false;
     const wasGuest = role === 'guest';
     role = null;
     $('captions').innerHTML = '';
@@ -211,22 +211,31 @@
     if ($('call').classList.contains('on')) return;
     $('videos').classList.remove('guest');
     $('localVideo').srcObject = localStream;
-    $('captions').innerHTML = '<div class="hint" id="hint"></div><div class="interim" id="interim"></div>';
-    $('hint').textContent = 'Lo que usted dice aparece aquí y en la pantalla de la otra persona. ' + speechModeText();
+    $('captions').innerHTML = '<div class="hint" id="hint"></div><div class="diag" id="diag"></div><div class="interim" id="interim"></div>';
+    updateHint();
     $('captions').style.setProperty('--cap-size', '24px');
     setPill('Subtítulos conectados', true);
     $('bar').innerHTML = '';
-    const mute = document.createElement('button'); mute.textContent = 'Silenciar';
+    const mute = document.createElement('button'); mute.textContent = 'Silenciar'; mute.id = 'btnMute';
     mute.onclick = () => {
-      const t = localStream.getAudioTracks()[0]; if (!t) return;
+      const t = localStream.getAudioTracks()[0];
+      if (!t) { if (textOnly) { mute.textContent = wantRec ? 'Activar mic' : 'Silenciar'; if (wantRec) stopRecognition(); else startRecognition(); } return; }
       t.enabled = !t.enabled; mute.textContent = t.enabled ? 'Silenciar' : 'Activar mic';
       if (t.enabled) startRecognition(); else stopRecognition();
     };
+    const only = document.createElement('button'); only.textContent = 'Solo texto'; only.id = 'btnTextOnly';
+    only.onclick = () => setTextOnly(!textOnly);
     const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
-    $('bar').append(mute, hang);
+    $('bar').append(mute, only, hang);
     show('call');
     keepAwake();
     startRecognition();
+  }
+
+  function updateHint(extra){
+    const h = $('hint'); if (!h) return;
+    h.textContent = extra || ('Lo que usted dice aparece aquí y en la pantalla de la otra persona. ' + speechModeText() +
+      (textOnly ? ' Modo «Solo texto»: la otra persona lee, pero no escucha su voz.' : ''));
   }
 
   function send(msg){ safeSend(conn, msg); }
@@ -240,16 +249,68 @@
     cap.scrollTop = cap.scrollHeight;
   }
 
+  // ---------- Reconocimiento de voz con estrategias alternativas y diagnóstico ----------
+  // Android puede entregar silencio al reconocimiento mientras la llamada usa el micrófono.
+  // Si en 12 s no llega ningún resultado, se prueba la siguiente estrategia.
+  const WATCHDOG_MS = 12000;
+  let strategies = [], strat = 0, watchdog = null, everResult = false, textOnly = false, audioSender = null;
+  const diag = { starts: 0, audio: 0, sound: 0, speech: 0, results: 0, noSpeech: 0, lastErr: '—' };
+
+  function buildStrategies(){
+    const list = [];
+    if (textOnly) {
+      if (localLang) list.push({ track: false, local: true, name: 'solo texto, en el teléfono' });
+      list.push({ track: false, local: false, name: 'solo texto, Google' });
+      return list;
+    }
+    if (localLang) list.push({ track: true, local: true, name: 'pista de la llamada, en el teléfono' });
+    list.push({ track: true, local: false, name: 'pista de la llamada, Google' });
+    list.push({ track: false, local: false, name: 'micrófono directo, Google' });
+    return list;
+  }
+
+  function renderDiag(){
+    const d = $('diag'); if (!d) return;
+    const st = strategies[strat];
+    d.textContent = 'Diagnóstico: ' + (st ? st.name : '—') + ' · inicios ' + diag.starts + ' · audio ' + diag.audio +
+      ' · sonido ' + diag.sound + ' · voz ' + diag.speech + ' · resultados ' + diag.results +
+      ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr;
+  }
+
+  function armWatchdog(){
+    clearTimeout(watchdog);
+    const resultsAtStart = diag.results;
+    watchdog = setTimeout(() => {
+      if (!wantRec || diag.results > resultsAtStart) return;
+      if (strat < strategies.length - 1) {
+        strat++; renderDiag();
+        try { rec && rec.abort(); } catch {}
+      } else if (!everResult) {
+        setPill('No llegan subtítulos', false);
+        if (!textOnly) updateHint('No se está reconociendo su voz. Toque «Solo texto»: la otra persona leerá lo que usted dice, pero dejará de escuchar su voz.');
+        else updateHint('No se está reconociendo su voz ni en modo «Solo texto». Envíe una captura de la línea de diagnóstico.');
+      }
+    }, WATCHDOG_MS);
+  }
+
   function startRecognition(){
     if (!SR) { setPill('Este navegador no transcribe voz. Use Chrome.', false); return; }
     wantRec = true;
     if (rec) return;
+    strategies = buildStrategies(); strat = 0;
     rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
 
+    rec.onstart = () => { diag.starts++; renderDiag(); };
+    rec.onaudiostart = () => { diag.audio++; renderDiag(); };
+    rec.onsoundstart = () => { diag.sound++; renderDiag(); };
+    rec.onspeechstart = () => { diag.speech++; renderDiag(); };
     rec.onresult = e => {
+      diag.results++;
+      if (!everResult) { everResult = true; setPill('Subtítulos conectados', true); updateHint(); }
+      armWatchdog(); renderDiag();
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i], t = r[0].transcript.trim();
@@ -262,14 +323,18 @@
       send({ t: 'interim', text: interim.slice(0, MAX_TEXT) });
     };
     rec.onerror = e => {
-      if (localLang && (e.error === 'language-not-supported' || e.error === 'service-not-allowed')) {
-        localLang = null;                                     // el modo en el teléfono falló: usar el servicio de Google
-        const h = $('hint'); if (h) h.textContent = 'Lo que usted dice aparece aquí y en la pantalla de la otra persona. ' + speechModeText();
-        return;
+      diag.lastErr = e.error || '?';
+      if (e.error === 'no-speech') diag.noSpeech++;
+      renderDiag();
+      const st = strategies[strat];
+      if (st && st.local && (e.error === 'language-not-supported' || e.error === 'service-not-allowed')) {
+        localLang = null; strategies = buildStrategies(); strat = 0; updateHint();
+        return;                                               // falló el modo en el teléfono: seguir con Google
       }
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         wantRec = false; setPill('Transcripción bloqueada: revise el permiso de micrófono', false);
       } else if (e.error === 'audio-capture') {
+        if (strat < strategies.length - 1) strat++;          // micrófono ocupado: probar otra forma
         setPill('El micrófono está ocupado; reintentando…', false);
       } else if (e.error === 'network') {
         setPill('Transcripción sin internet; reintentando…', false);
@@ -277,26 +342,57 @@
     };
     rec.onend = () => {
       if (wantRec && role === 'host') setTimeout(() => { try { startRecRaw(); } catch {} }, 300);
-      else rec = null;
+      else { rec = null; clearTimeout(watchdog); }
     };
     startRecRaw();
   }
 
-  // Configura el modo (teléfono o Google) en cada inicio y usa la pista de audio de la llamada si Chrome lo permite
   function startRecRaw(){
-    if (!rec) return;
-    rec.lang = localLang || LANG;
-    try { rec.processLocally = !!localLang; } catch {}
-    const track = localStream && localStream.getAudioTracks()[0];
+    if (!rec || !wantRec) return;
+    const st = strategies[strat] || { track: false, local: false };
+    rec.lang = (st.local && localLang) || LANG;
+    try { rec.processLocally = !!(st.local && localLang); } catch {}
+    const track = st.track && localStream && localStream.getAudioTracks()[0];
     try { track ? rec.start(track) : rec.start(); }
     catch (e) { try { rec.start(); } catch {} }
+    renderDiag();
+    armWatchdog();
   }
 
   function stopRecognition(){
     wantRec = false;
-    try { rec && rec.stop(); } catch {}
+    clearTimeout(watchdog);
+    try { rec && rec.abort(); } catch {}
     rec = null;
     send({ t: 'interim', text: '' });
+  }
+
+  // «Solo texto»: libera el micrófono de la llamada para que el reconocimiento de voz lo pueda usar.
+  // La otra persona sigue viendo el video y leyendo, pero deja de escuchar la voz.
+  async function setTextOnly(on){
+    const pc = call && call.peerConnection;
+    if (!pc) return;
+    if (!audioSender) audioSender = pc.getSenders().find(s => s.track && s.track.kind === 'audio') || null;
+    const btn = $('btnTextOnly');
+    stopRecognition();
+    if (on) {
+      const t = localStream.getAudioTracks()[0];
+      try { if (audioSender) await audioSender.replaceTrack(null); } catch {}
+      if (t) { t.stop(); localStream.removeTrack(t); }
+      textOnly = true; if (btn) btn.textContent = 'Voz y texto';
+    } else {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        const t = s.getAudioTracks()[0];
+        localStream.addTrack(t);
+        if (audioSender) await audioSender.replaceTrack(t);
+      } catch {}
+      textOnly = false; if (btn) btn.textContent = 'Solo texto';
+    }
+    const m = $('btnMute'); if (m) m.textContent = 'Silenciar';
+    everResult = false;
+    updateHint();
+    startRecognition();
   }
 
   // =========================================================
