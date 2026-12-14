@@ -19,3 +19,10 @@ Respaldos: ramas `respaldo-v1.5` y `respaldo-v2.0`.
 
 - Si no llegan subtítulos en 12 s, prueba otras formas de reconocimiento y muestra una línea de diagnóstico.
 - Botón «Solo texto»: libera el micrófono de la llamada para que el reconocimiento funcione; la otra persona lee, pero no escucha la voz.
+
+## v2.3
+
+- Activación automática de subtítulos al iniciar la llamada (cambio de micrófono automático en Android).
+- Recuperación automática: si usted habla y no llega texto, la app vuelve a habilitar el reconocimiento sola.
+- La otra persona ve «Esperando texto…» mientras los subtítulos se recuperan.
+- Respaldo de la versión anterior: rama `respaldo-v2.2`.

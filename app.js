@@ -79,7 +79,8 @@
     if (localStream) localStream.getTracks().forEach(t => t.stop());
     try { wakeLock && wakeLock.release(); } catch {}
     peer = call = conn = localStream = wakeLock = null;
-    authorizedPeer = null; textOnly = false; audioSender = null; everResult = false;
+    authorizedPeer = null; textOnly = false; audioSender = null; stalled = false; failedCycles = 0; strategies = []; strat = 0;
+    clearInterval(meterTimer); if (meterSrc) { try { meterSrc.disconnect(); } catch {} meterSrc = null; }
     const wasGuest = role === 'guest';
     role = null;
     $('captions').innerHTML = '';
@@ -121,6 +122,7 @@
 
   async function startHost(){
     role = 'host';
+    ensureAudioCtx();                                         // requiere el toque del usuario
     prepareLocalSpeech();                                     // se inicia con el toque del usuario
     $('homeStatus').textContent = 'Pidiendo acceso a cámara y micrófono…';
     try { if (!localStream) localStream = await getMedia(); }
@@ -212,9 +214,8 @@
     $('videos').classList.remove('guest');
     $('localVideo').srcObject = localStream;
     $('captions').innerHTML = '<div class="hint" id="hint"></div><div class="diag" id="diag"></div><div class="interim" id="interim"></div>';
-    updateHint();
     $('captions').style.setProperty('--cap-size', '24px');
-    setPill('Subtítulos conectados', true);
+    setPill('Activando subtítulos…', false);
     $('bar').innerHTML = '';
     const mute = document.createElement('button'); mute.textContent = 'Silenciar'; mute.id = 'btnMute';
     mute.onclick = () => {
@@ -229,7 +230,12 @@
     $('bar').append(mute, only, hang);
     show('call');
     keepAwake();
-    startRecognition();
+    updateHint();
+    lastResultAt = Date.now();
+    attachMeter();
+    startMonitor();
+    // Activación automática: repetir al inicio el cambio de micrófono que habilita el reconocimiento en Android
+    setTimeout(() => { if (role === 'host') cycleMic('inicio'); }, 1000);
   }
 
   function updateHint(extra){
@@ -249,12 +255,18 @@
     cap.scrollTop = cap.scrollHeight;
   }
 
-  // ---------- Reconocimiento de voz con estrategias alternativas y diagnóstico ----------
-  // Android puede entregar silencio al reconocimiento mientras la llamada usa el micrófono.
-  // Si en 12 s no llega ningún resultado, se prueba la siguiente estrategia.
-  const WATCHDOG_MS = 12000;
-  let strategies = [], strat = 0, watchdog = null, everResult = false, textOnly = false, audioSender = null;
-  const diag = { starts: 0, audio: 0, sound: 0, speech: 0, results: 0, noSpeech: 0, lastErr: '—' };
+  // ---------- Reconocimiento de voz con recuperación automática ----------
+  // En Android la llamada puede quedarse con el micrófono y el reconocimiento recibe silencio.
+  // Un medidor de volumen sobre el micrófono de la llamada detecta cuando usted habla; si habla
+  // y no llega texto, la app suelta y vuelve a tomar el micrófono (lo mismo que hacía el botón).
+  const STALL_MS = 4000;          // habla sin texto durante este tiempo: aviso «Esperando texto…»
+  const RECOVER_MS = 7000;        // habla sin texto durante este tiempo: cambio automático de micrófono
+  const RECOVER_GAP_MS = 10000;   // tiempo mínimo entre dos cambios automáticos
+  const SPEECH_RMS = 0.02;        // umbral de volumen considerado voz
+  let strategies = [], strat = 0, textOnly = false, audioSender = null;
+  let audioCtx = null, analyser = null, meterSrc = null, meterTimer = null;
+  let lastResultAt = 0, speechMs = 0, lastCycleAt = 0, failedCycles = 0, stalled = false, cycling = false;
+  const diag = { starts: 0, audio: 0, sound: 0, speech: 0, results: 0, noSpeech: 0, cycles: 0, lastErr: '—' };
 
   function buildStrategies(){
     const list = [];
@@ -274,30 +286,73 @@
     const st = strategies[strat];
     d.textContent = 'Diagnóstico: ' + (st ? st.name : '—') + ' · inicios ' + diag.starts + ' · audio ' + diag.audio +
       ' · sonido ' + diag.sound + ' · voz ' + diag.speech + ' · resultados ' + diag.results +
-      ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr;
+      ' · sin voz ' + diag.noSpeech + ' · recuperaciones ' + diag.cycles + ' · error ' + diag.lastErr;
   }
 
-  function armWatchdog(){
-    clearTimeout(watchdog);
-    const resultsAtStart = diag.results;
-    watchdog = setTimeout(() => {
-      if (!wantRec || diag.results > resultsAtStart) return;
-      if (strat < strategies.length - 1) {
-        strat++; renderDiag();
-        try { rec && rec.abort(); } catch {}
-      } else if (!everResult) {
-        setPill('No llegan subtítulos', false);
-        if (!textOnly) updateHint('No se está reconociendo su voz. Toque «Solo texto»: la otra persona leerá lo que usted dice, pero dejará de escuchar su voz.');
-        else updateHint('No se está reconociendo su voz ni en modo «Solo texto». Envíe una captura de la línea de diagnóstico.');
+  // Medidor de volumen (se procesa en el teléfono; no graba ni envía nada)
+  function ensureAudioCtx(){
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    } catch {}
+  }
+  function attachMeter(){
+    try {
+      ensureAudioCtx(); if (!audioCtx) return;
+      if (meterSrc) { try { meterSrc.disconnect(); } catch {} meterSrc = null; }
+      const t = localStream && localStream.getAudioTracks()[0]; if (!t) return;
+      if (!analyser) { analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024; }
+      meterSrc = audioCtx.createMediaStreamSource(new MediaStream([t]));
+      meterSrc.connect(analyser);
+    } catch {}
+  }
+  function level(){
+    if (!analyser || !meterSrc) return 0;
+    const a = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(a);
+    let sum = 0; for (let i = 0; i < a.length; i++) sum += a[i] * a[i];
+    return Math.sqrt(sum / a.length);
+  }
+
+  function setStalled(on){
+    if (stalled === on) return;
+    stalled = on;
+    send({ t: 'status', s: on ? 'stalled' : 'ok' });
+    if (on) setPill('Recuperando subtítulos…', false); else setPill('Subtítulos conectados', true);
+  }
+
+  function startMonitor(){
+    clearInterval(meterTimer);
+    speechMs = 0;
+    meterTimer = setInterval(() => {
+      if (role !== 'host' || textOnly || !wantRec || cycling) return;
+      const t = localStream && localStream.getAudioTracks()[0];
+      if (!t || !t.enabled) return;
+      if (audioCtx && audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch {} }
+      const now = Date.now();
+      if (level() > SPEECH_RMS) speechMs += 250; else speechMs = Math.max(0, speechMs - 100);
+      const sinceResult = now - lastResultAt;
+      if (speechMs >= 1500 && sinceResult > STALL_MS) setStalled(true);
+      if (stalled && speechMs >= 2500 && sinceResult > RECOVER_MS && now - lastCycleAt > RECOVER_GAP_MS) {
+        failedCycles++;
+        if (failedCycles >= 2 && strat < strategies.length - 1) strat++;   // tras un intento fallido, probar otra forma
+        if (failedCycles >= 3) updateHint('El reconocimiento de voz se está recuperando con dificultad. Si continúa, toque «Solo texto»: la otra persona leerá lo que usted dice, pero no escuchará su voz.');
+        cycleMic('recuperación');
       }
-    }, WATCHDOG_MS);
+    }, 250);
+  }
+
+  function onRecognized(){
+    lastResultAt = Date.now(); speechMs = 0;
+    if (failedCycles) { failedCycles = 0; updateHint(); }
+    setStalled(false);
+    if ($('pill').textContent !== 'Subtítulos conectados') setPill('Subtítulos conectados', true);
   }
 
   function startRecognition(){
     if (!SR) { setPill('Este navegador no transcribe voz. Use Chrome.', false); return; }
     wantRec = true;
     if (rec) return;
-    strategies = buildStrategies(); strat = 0;
+    if (!strategies.length || strat >= strategies.length) { strategies = buildStrategies(); strat = 0; }
     rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;
@@ -308,9 +363,7 @@
     rec.onsoundstart = () => { diag.sound++; renderDiag(); };
     rec.onspeechstart = () => { diag.speech++; renderDiag(); };
     rec.onresult = e => {
-      diag.results++;
-      if (!everResult) { everResult = true; setPill('Subtítulos conectados', true); updateHint(); }
-      armWatchdog(); renderDiag();
+      diag.results++; onRecognized(); renderDiag();
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i], t = r[0].transcript.trim();
@@ -334,15 +387,16 @@
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         wantRec = false; setPill('Transcripción bloqueada: revise el permiso de micrófono', false);
       } else if (e.error === 'audio-capture') {
-        if (strat < strategies.length - 1) strat++;          // micrófono ocupado: probar otra forma
+        if (strat < strategies.length - 1) strat++;
         setPill('El micrófono está ocupado; reintentando…', false);
       } else if (e.error === 'network') {
         setPill('Transcripción sin internet; reintentando…', false);
       }
     };
     rec.onend = () => {
-      if (wantRec && role === 'host') setTimeout(() => { try { startRecRaw(); } catch {} }, 300);
-      else { rec = null; clearTimeout(watchdog); }
+      const me = rec;
+      if (wantRec && role === 'host') setTimeout(() => { if (rec === me) { try { startRecRaw(); } catch {} } }, 300);
+      else if (rec === me) rec = null;
     };
     startRecRaw();
   }
@@ -356,41 +410,78 @@
     try { track ? rec.start(track) : rec.start(); }
     catch (e) { try { rec.start(); } catch {} }
     renderDiag();
-    armWatchdog();
   }
 
   function stopRecognition(){
     wantRec = false;
-    clearTimeout(watchdog);
-    try { rec && rec.abort(); } catch {}
-    rec = null;
+    const r = rec; rec = null;
+    try { r && r.abort(); } catch {}
     send({ t: 'interim', text: '' });
   }
 
-  // «Solo texto»: libera el micrófono de la llamada para que el reconocimiento de voz lo pueda usar.
-  // La otra persona sigue viendo el video y leyendo, pero deja de escuchar la voz.
-  async function setTextOnly(on){
+  function getAudioSender(){
     const pc = call && call.peerConnection;
-    if (!pc) return;
+    if (!pc) return null;
     if (!audioSender) audioSender = pc.getSenders().find(s => s.track && s.track.kind === 'audio') || null;
+    return audioSender;
+  }
+  async function releaseCallMic(){
+    const sender = getAudioSender();
+    const t = localStream.getAudioTracks()[0];
+    try { if (sender) await sender.replaceTrack(null); } catch {}
+    if (t) { t.stop(); localStream.removeTrack(t); }
+    if (meterSrc) { try { meterSrc.disconnect(); } catch {} meterSrc = null; }
+  }
+  async function takeCallMic(enabled){
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const t = s.getAudioTracks()[0];
+    t.enabled = enabled !== false;
+    localStream.addTrack(t);
+    const sender = getAudioSender();
+    if (sender) await sender.replaceTrack(t);
+    attachMeter();
+  }
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+
+  // Cambio de micrófono: suelta el micrófono de la llamada, deja que el reconocimiento lo tome,
+  // y luego lo vuelve a tomar para la llamada (la voz se corta menos de 2 segundos).
+  async function cycleMic(reason){
+    if (cycling || textOnly || role !== 'host' || !getAudioSender()) return;
+    const cur = localStream.getAudioTracks()[0];
+    if (cur && !cur.enabled) return;                          // micrófono silenciado por usted: no tocar
+    cycling = true; lastCycleAt = Date.now(); speechMs = 0;
+    if (reason !== 'inicio') { diag.cycles++; renderDiag(); }
+    try {
+      stopRecognition();
+      await releaseCallMic();
+      startRecognition();
+      await wait(1200);
+      stopRecognition();
+      await takeCallMic(true);
+      await wait(200);
+    } catch {}
+    cycling = false;
+    lastCycleAt = Date.now();
+    if (role === 'host') startRecognition();
+    if (reason === 'inicio') setPill('Subtítulos conectados', true);
+  }
+
+  // «Solo texto»: libera el micrófono de la llamada para que el reconocimiento de voz lo use siempre.
+  async function setTextOnly(on){
+    if (!getAudioSender() || cycling) return;
     const btn = $('btnTextOnly');
     stopRecognition();
     if (on) {
-      const t = localStream.getAudioTracks()[0];
-      try { if (audioSender) await audioSender.replaceTrack(null); } catch {}
-      if (t) { t.stop(); localStream.removeTrack(t); }
+      await releaseCallMic();
       textOnly = true; if (btn) btn.textContent = 'Voz y texto';
+      setStalled(false);
     } else {
-      try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-        const t = s.getAudioTracks()[0];
-        localStream.addTrack(t);
-        if (audioSender) await audioSender.replaceTrack(t);
-      } catch {}
+      try { await takeCallMic(true); } catch {}
       textOnly = false; if (btn) btn.textContent = 'Solo texto';
+      lastResultAt = Date.now(); failedCycles = 0;
     }
+    strategies = buildStrategies(); strat = 0;
     const m = $('btnMute'); if (m) m.textContent = 'Silenciar';
-    everResult = false;
     updateHint();
     startRecognition();
   }
@@ -485,9 +576,15 @@
   }
 
   function onCaption(msg){
+    if (msg.t === 'status') {
+      if (msg.s === 'stalled') setPill('Esperando texto…', false);
+      else if (msg.s === 'ok') setPill('Subtítulos activos', true);
+      return;
+    }
     if ((msg.t !== 'final' && msg.t !== 'interim') || typeof msg.text !== 'string') return;
     const text = msg.text.slice(0, MAX_TEXT);
     const cap = $('captions'), interim = $('interim'); if (!interim) return;
+    if (text && $('pill').textContent !== 'Subtítulos activos') setPill('Subtítulos activos', true);
     if (msg.t === 'final') {
       if (!text) return;
       cap.querySelectorAll('.line').forEach(l => l.classList.add('old'));
