@@ -40,7 +40,8 @@
   #localVideo{position:absolute;right:10px;bottom:10px;width:26%;max-width:150px;aspect-ratio:3/4;object-fit:cover;
     border-radius:12px;border:2px solid rgba(255,255,255,.6);background:#222;transform:scaleX(-1)}
   #tapAudio{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:none;background:var(--accent2);padding:16px 22px;font-size:22px}
-  .captions{flex:1;min-height:0;overflow-y:auto;padding:16px 18px;background:#000;display:flex;flex-direction:column;justify-content:flex-end}
+  .captions{flex:1;min-height:0;overflow-y:auto;padding:16px 18px;background:#000;display:flex;flex-direction:column}
+  .captions > :first-child{margin-top:auto}
   .captions .line{font-size:var(--cap-size);line-height:1.25;font-weight:700;color:var(--text);margin:6px 0}
   .captions .line.old{color:#8d96a3;font-weight:600}
   .captions .interim{font-size:var(--cap-size);line-height:1.25;font-weight:700;color:var(--sub);min-height:1.25em}
@@ -157,9 +158,10 @@
 
   function attachRemote(stream){
     const v = $('remoteVideo');
+    if (v.srcObject === stream) return;
     v.srcObject = stream;
     const p = v.play();
-    if (p && p.catch) p.catch(() => { $('tapAudio').style.display = 'block'; });
+    if (p && p.catch) p.catch(err => { if (err && err.name === 'NotAllowedError') $('tapAudio').style.display = 'block'; });
   }
   $('tapAudio').onclick = () => { $('remoteVideo').play().catch(()=>{}); $('tapAudio').style.display = 'none'; };
 
@@ -322,6 +324,7 @@
     capSize = Math.max(22, Math.min(72, capSize));
     document.documentElement.style.setProperty('--cap-size', capSize + 'px');
     store.set('teleo-cap', String(capSize));
+    const cap = $('captions'); if (cap) requestAnimationFrame(() => { cap.scrollTop = cap.scrollHeight; });
   }
 
   async function startGuest(code){
