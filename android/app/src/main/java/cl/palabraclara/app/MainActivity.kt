@@ -1,0 +1,211 @@
+package cl.palabraclara.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebMessagePortCompat
+import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+
+/**
+ * Palabra Clara (Android). Muestra la misma app web, incluida dentro del APK, y le agrega
+ * un micrófono nativo compartido entre la llamada y el reconocimiento de voz de Google.
+ */
+class MainActivity : Activity() {
+
+    companion object {
+        private const val ASSET_HOST = "appassets.androidplatform.net"
+        private const val START_URL = "https://$ASSET_HOST/assets/web/index.html"
+        private const val REQ_START = 1
+        private const val REQ_WEB = 2
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var web: WebView
+    private lateinit var audio: NativeAudio
+    private var port: WebMessagePortCompat? = null
+    private var pendingRequest: PermissionRequest? = null
+
+    private val assetLoader by lazy {
+        WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        audio = NativeAudio(this) { json -> sendToPage(json) }
+
+        web = WebView(this)
+        val root = FrameLayout(this)
+        root.setBackgroundColor(Color.BLACK)
+        root.addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        setContentView(root)
+        applyInsets(root)
+
+        WebView.setWebContentsDebuggingEnabled(false)
+        with(web.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = false
+            allowContentAccess = false
+        }
+        web.setBackgroundColor(Color.BLACK)
+        web.addJavascriptInterface(Bridge(), "PalabraNative")
+
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                assetLoader.shouldInterceptRequest(request.url)
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url
+                if (url.host == ASSET_HOST) return false
+                // Cualquier otro enlace se abre fuera de la app
+                try { startActivity(Intent(Intent.ACTION_VIEW, url)) } catch (_: Exception) {}
+                return true
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                setupPort()
+            }
+        }
+
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread { handleWebPermission(request) }
+            }
+        }
+
+        // Pedir cámara y micrófono al abrir
+        val missing = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), REQ_START)
+
+        web.loadUrl(urlFor(intent))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val sala = salaFrom(intent)
+        if (sala != null) {
+            audio.release()
+            web.loadUrl(urlFor(intent))
+        }
+    }
+
+    private fun salaFrom(i: Intent?): String? {
+        val data: Uri = i?.data ?: return null
+        if (data.scheme != "palabraclara") return null
+        val code = data.getQueryParameter("c")?.uppercase()?.filter { it.isLetterOrDigit() }?.take(6)
+        return if (code.isNullOrEmpty()) null else code
+    }
+
+    private fun urlFor(i: Intent?): String {
+        val sala = salaFrom(i)
+        return if (sala != null) "$START_URL?sala=$sala" else START_URL
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyInsets(root: FrameLayout) {
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+            } else {
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+    }
+
+    // Canal de mensajes con la página (audio y subtítulos)
+    private fun setupPort() {
+        port?.close()
+        port = null
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.CREATE_WEB_MESSAGE_CHANNEL) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.POST_WEB_MESSAGE) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_PORT_POST_MESSAGE)
+        ) return
+        val channel = WebViewCompat.createWebMessageChannel(web)
+        port = channel[0]
+        WebViewCompat.postWebMessage(web, WebMessageCompat("palabra-port", arrayOf(channel[1])), Uri.parse("https://$ASSET_HOST"))
+    }
+
+    private fun sendToPage(json: String) {
+        main.post {
+            try { port?.postMessage(WebMessageCompat(json)) } catch (_: Exception) {}
+        }
+    }
+
+    private fun handleWebPermission(request: PermissionRequest) {
+        if (request.origin.host != ASSET_HOST) { request.deny(); return }
+        val needed = mutableListOf<String>()
+        for (r in request.resources) {
+            if (r == PermissionRequest.RESOURCE_VIDEO_CAPTURE) needed += Manifest.permission.CAMERA
+            if (r == PermissionRequest.RESOURCE_AUDIO_CAPTURE) needed += Manifest.permission.RECORD_AUDIO
+        }
+        val missing = needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            request.grant(request.resources)
+        } else {
+            pendingRequest?.deny()
+            pendingRequest = request
+            requestPermissions(missing.toTypedArray(), REQ_WEB)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_WEB) {
+            val req = pendingRequest ?: return
+            pendingRequest = null
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) req.grant(req.resources) else req.deny()
+        }
+    }
+
+    @Deprecated("Navegación hacia atrás dentro de la página")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        audio.release()
+        port?.close()
+        web.destroy()
+        super.onDestroy()
+    }
+
+    /** Funciones que la página puede llamar (window.PalabraNative). */
+    inner class Bridge {
+        @JavascriptInterface fun startMic(): Boolean = audio.startMic()
+        @JavascriptInterface fun stopMic() { audio.stopMic() }
+        @JavascriptInterface fun startAsr(lang: String) { main.post { audio.startAsr(lang) } }
+        @JavascriptInterface fun stopAsr() { main.post { audio.stopAsr() } }
+        @JavascriptInterface fun setMuted(m: Boolean) { audio.muted = m }
+    }
+}

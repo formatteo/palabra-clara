@@ -26,3 +26,10 @@ Respaldos: ramas `respaldo-v1.5` y `respaldo-v2.0`.
 - Recuperación automática: si usted habla y no llega texto, la app vuelve a habilitar el reconocimiento sola.
 - La otra persona ve «Esperando texto…» mientras los subtítulos se recuperan.
 - Respaldo de la versión anterior: rama `respaldo-v2.2`.
+
+## App nativa Android (v3.0)
+
+- Carpeta `android/`: app en Kotlin que muestra la misma app web (incluida en el APK) y capta el micrófono una sola vez.
+- El mismo audio va a la llamada y al reconocimiento de voz de Google (`EXTRA_AUDIO_SOURCE`, Android 13 o superior), sin conflicto de micrófono.
+- GitHub Actions compila el APK y lo publica en la sección Releases (`apk-prueba`).
+- Respaldo de la versión anterior: rama `respaldo-v2.3`.

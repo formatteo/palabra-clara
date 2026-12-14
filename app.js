@@ -37,7 +37,54 @@
   let peer = null, call = null, conn = null, localStream = null, wakeLock = null;
   let role = null; // 'host' (habla) | 'guest' (lee)
 
+  // =========================================================
+  //  MODO APP NATIVA (Android): el micrófono lo capta la app una sola vez.
+  //  El mismo audio va a la llamada (por AudioWorklet) y al reconocimiento de Google.
+  // =========================================================
+  const NATIVE = !!(window.PalabraNative && typeof window.PalabraNative.startMic === 'function');
+  const PUBLIC_URL = 'https://formatteo.github.io/palabra-clara/';
+  const ANDROID_PACKAGE = 'cl.palabraclara.app';
+  let nativePort = null, nativeCtx = null, nativeNode = null, nativeEngine = '';
+  const nativeHandlers = { asr: null, state: null };
+  if (NATIVE) {
+    window.addEventListener('message', e => {
+      if (e.data === 'palabra-port' && e.ports && e.ports[0]) { nativePort = e.ports[0]; nativePort.onmessage = onNativeMessage; }
+    });
+  }
+  function onNativeMessage(ev){
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (!m || typeof m.t !== 'string') return;
+    if (m.t === 'pcm' && nativeNode && typeof m.d === 'string') {
+      const bin = atob(m.d), n = bin.length >> 1, f = new Float32Array(n);
+      for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8); if (v >= 0x8000) v -= 0x10000; f[i] = v / 32768; }
+      nativeNode.port.postMessage(f, [f.buffer]);
+    } else if (m.t === 'asr' && nativeHandlers.asr) nativeHandlers.asr(m);
+    else if (m.t === 'state' && nativeHandlers.state) nativeHandlers.state(m);
+  }
+  async function nativeAudioTrack(){
+    nativeCtx = new AudioContext({ sampleRate: 16000 });
+    await nativeCtx.audioWorklet.addModule('pcm-worklet.js');
+    nativeNode = new AudioWorkletNode(nativeCtx, 'pcm-player', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+    const dest = nativeCtx.createMediaStreamDestination();
+    nativeNode.connect(dest);
+    if (nativeCtx.state === 'suspended') { try { await nativeCtx.resume(); } catch {} }
+    return dest.stream.getAudioTracks()[0];
+  }
+  function stopNativeAudio(){
+    try { window.PalabraNative.stopAsr(); } catch {}
+    try { window.PalabraNative.stopMic(); } catch {}
+    try { nativeCtx && nativeCtx.close(); } catch {}
+    nativeCtx = null; nativeNode = null;
+  }
+
   async function getMedia(){
+    if (NATIVE && role === 'host') {
+      const v = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+      const started = window.PalabraNative.startMic();
+      if (started !== true && started !== 'true') { v.getTracks().forEach(t => t.stop()); const e = new Error('mic'); e.name = 'NotAllowedError'; throw e; }
+      const a = await nativeAudioTrack();
+      return new MediaStream([v.getVideoTracks()[0], a]);
+    }
     return navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
@@ -46,6 +93,7 @@
 
   function mediaError(e){
     const n = (e && e.name) || '';
+    if (NATIVE) return 'Sin acceso a cámara o micrófono. Revise los permisos de la app Palabra Clara en Ajustes. (' + (n || 'error') + ')';
     if (isLocalPage() || !navigator.mediaDevices) return 'Este archivo se abrió desde el teléfono, no desde internet. Abra la app desde su enlace https en Chrome.';
     if (n === 'NotAllowedError' || n === 'SecurityError') return 'Permiso de cámara o micrófono denegado. En Chrome toque el ícono junto a la dirección y permita Cámara y Micrófono. (' + n + ')';
     if (n === 'NotFoundError') return 'No se encontró cámara o micrófono. (' + n + ')';
@@ -72,7 +120,9 @@
   function closeLater(c){ setTimeout(() => { try { c.close(); } catch {} }, 400); }
 
   function hangUp(){
+    if (!role && !peer) return;                               // ya se colgó
     stopRecognition();
+    if (NATIVE && role === 'host') stopNativeAudio();
     try { conn && conn.close(); } catch {}
     try { call && call.close(); } catch {}
     try { peer && peer.destroy(); } catch {}                  // la sala queda inutilizable: un solo uso
@@ -111,6 +161,7 @@
   }
 
   function speechModeText(){
+    if (NATIVE) return 'Su voz se procesa con el reconocimiento de Google del teléfono' + (nativeEngine ? ' (' + nativeEngine + ').' : '.');
     return localLang ? 'Su voz se procesa en este teléfono.' : 'Su voz se procesa con el servicio de Google.';
   }
 
@@ -122,8 +173,10 @@
 
   async function startHost(){
     role = 'host';
-    ensureAudioCtx();                                         // requiere el toque del usuario
-    prepareLocalSpeech();                                     // se inicia con el toque del usuario
+    if (!NATIVE) {
+      ensureAudioCtx();                                       // requiere el toque del usuario
+      prepareLocalSpeech();                                   // se inicia con el toque del usuario
+    }
     $('homeStatus').textContent = 'Pidiendo acceso a cámara y micrófono…';
     try { if (!localStream) localStream = await getMedia(); }
     catch (e) { role = null; $('homeStatus').innerHTML = '<span class="err"></span>'; $('homeStatus').firstChild.textContent = mediaError(e); return; }
@@ -133,7 +186,7 @@
   function openRoom(attempt, notice){
     const code = newCode();
     roomPin = newPin(); authorizedPeer = null; pinFails = 0;
-    const link = location.origin + location.pathname + '?sala=' + code;
+    const link = (NATIVE ? PUBLIC_URL : location.origin + location.pathname) + '?sala=' + code;
     $('linkBox').textContent = link;
     $('pinBox').textContent = roomPin;
     $('waitStatus').textContent = 'Conectando con el servidor…';
@@ -222,11 +275,20 @@
       const t = localStream.getAudioTracks()[0];
       if (!t) { if (textOnly) { mute.textContent = wantRec ? 'Activar mic' : 'Silenciar'; if (wantRec) stopRecognition(); else startRecognition(); } return; }
       t.enabled = !t.enabled; mute.textContent = t.enabled ? 'Silenciar' : 'Activar mic';
+      if (NATIVE) { try { window.PalabraNative.setMuted(!t.enabled); } catch {} }
       if (t.enabled) startRecognition(); else stopRecognition();
     };
+    const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
+    if (NATIVE) {
+      $('bar').append(mute, hang);                            // en la app nativa no hace falta «Solo texto»
+      show('call');
+      keepAwake();
+      updateHint();
+      startRecognition();
+      return;
+    }
     const only = document.createElement('button'); only.textContent = 'Solo texto'; only.id = 'btnTextOnly';
     only.onclick = () => setTextOnly(!textOnly);
-    const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
     $('bar').append(mute, only, hang);
     show('call');
     keepAwake();
@@ -348,7 +410,44 @@
     if ($('pill').textContent !== 'Subtítulos conectados') setPill('Subtítulos conectados', true);
   }
 
+  // Reconocimiento con el motor nativo de Android (recibe el mismo audio que la llamada)
+  let nativeApi = '';
+  function renderNativeDiag(){
+    const d = $('diag'); if (!d) return;
+    d.textContent = 'Diagnóstico (app): ' + (nativeEngine || '—') + ' · sesiones ' + diag.starts + ' · voz ' + diag.speech +
+      ' · resultados ' + diag.results + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '');
+  }
+  function startNativeRecognition(){
+    wantRec = true;
+    nativeHandlers.asr = m => {
+      if (typeof m.text !== 'string') return;
+      const t = m.text.trim();
+      diag.results++; renderNativeDiag();
+      if (!t) return;
+      onRecognized();
+      if (m.kind === 'final') {
+        if (t !== lastFinal) { lastFinal = t; hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) }); }
+        const el = $('interim'); if (el) el.textContent = '';
+        send({ t: 'interim', text: '' });
+      } else {
+        const el = $('interim'); if (el) el.textContent = t;
+        send({ t: 'interim', text: t.slice(0, MAX_TEXT) });
+      }
+    };
+    nativeHandlers.state = m => {
+      if (m.engine) { nativeEngine = String(m.engine).slice(0, 40); updateHint(); }
+      if (m.s === 'listening') { diag.starts++; if ($('pill').textContent === 'Activando subtítulos…') setPill('Subtítulos conectados', true); }
+      if (m.s === 'speech') diag.speech++;
+      if (m.s === 'error') { diag.lastErr = String(m.err || '?').slice(0, 40); if (m.err === 'no-speech') diag.noSpeech++; }
+      if (m.s === 'unsupported') { setPill('Este teléfono no permite subtítulos sin cortar la voz', false); updateHint('Su versión de Android no permite que el reconocimiento de Google use el audio de la llamada. Se necesita Android 13 o superior.'); }
+      if (m.api) nativeApi = m.api;
+      renderNativeDiag();
+    };
+    try { window.PalabraNative.startAsr(LANG); } catch { setPill('No se pudo iniciar el reconocimiento de voz', false); }
+  }
+
   function startRecognition(){
+    if (NATIVE && role === 'host') { startNativeRecognition(); return; }
     if (!SR) { setPill('Este navegador no transcribe voz. Use Chrome.', false); return; }
     wantRec = true;
     if (rec) return;
@@ -413,6 +512,7 @@
   }
 
   function stopRecognition(){
+    if (NATIVE && role === 'host') { try { window.PalabraNative.stopAsr(); } catch {} }
     wantRec = false;
     const r = rec; rec = null;
     try { r && r.abort(); } catch {}
@@ -607,10 +707,17 @@
   const sala = (params.get('sala') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   if (sala) {
     show('join');
+    if (!NATIVE && /Android/i.test(navigator.userAgent)) {
+      const a = document.createElement('a');
+      a.href = 'intent://sala?c=' + sala + '#Intent;scheme=palabraclara;package=' + ANDROID_PACKAGE + ';end';
+      a.textContent = '¿Tiene la app Palabra Clara? Abrir en la app';
+      const pa = document.createElement('p'); pa.className = 'small'; pa.appendChild(a);
+      $('joinStatus').after(pa);
+    }
     $('btnJoin').onclick = () => startGuest(sala);
     $('pinIn').addEventListener('keydown', e => { if (e.key === 'Enter') startGuest(sala); });
   }
-  if (isLocalPage()) {
+  if (!NATIVE && isLocalPage()) {
     $('homeStatus').innerHTML = '<span class="err">Este archivo se abrió desde el teléfono, no desde internet. Abra la app desde su enlace https en Chrome.</span>';
   }
 })();

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícono: globo de diálogo con líneas de texto -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#0B0D10"
+        android:pathData="M24,0A24,24 0,1 1,24 48A24,24 0,1 1,24 0Z" />
+    <path
+        android:fillColor="#FFE45C"
+        android:pathData="M12,12h24a4,4 0,0 1,4 4v12a4,4 0,0 1,-4 4H22l-7,6v-6h-3a4,4 0,0 1,-4 -4V16a4,4 0,0 1,4 -4z" />
+    <path
+        android:fillColor="#0B0D10"
+        android:pathData="M14,18h20v2.5h-20zM14,23.5h14v2.5h-14z" />
+</vector>
