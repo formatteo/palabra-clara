@@ -207,5 +207,11 @@ class MainActivity : Activity() {
         @JavascriptInterface fun startAsr(lang: String) { main.post { audio.startAsr(lang) } }
         @JavascriptInterface fun stopAsr() { main.post { audio.stopAsr() } }
         @JavascriptInterface fun setMuted(m: Boolean) { audio.muted = m }
+        @JavascriptInterface fun share(text: String) {
+            main.post {
+                val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text.take(500)) }
+                try { startActivity(Intent.createChooser(send, "Compartir enlace")) } catch (_: Exception) {}
+            }
+        }
     }
 }

@@ -240,6 +240,7 @@
 
     $('btnShare').onclick = async () => {
       const txt = 'Entra a la videollamada con subtítulos: ' + link;
+      if (NATIVE && typeof window.PalabraNative.share === 'function') { try { window.PalabraNative.share(txt); return; } catch {} }
       if (navigator.share) { try { await navigator.share({ title: 'Palabra Clara', text: txt, url: link }); return; } catch {} }
       try { await navigator.clipboard.writeText(link); $('btnShare').textContent = 'Enlace copiado'; } catch {}
     };
