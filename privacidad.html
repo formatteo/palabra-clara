@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Política de privacidad - Palabra Clara</title>
+<link rel="stylesheet" href="privacidad.css">
+</head>
+<body>
+<main>
+<h1>Política de privacidad de Palabra Clara</h1>
+<p class="fecha">Última actualización: 14 de diciembre de 2026</p>
+
+<h2>Qué es Palabra Clara</h2>
+<p>Palabra Clara es una aplicación de videollamada entre dos personas. La persona que habla ve su voz convertida en texto, y ese texto se muestra en la pantalla de la otra persona para que pueda leerlo durante la llamada.</p>
+
+<h2>Datos que usa la aplicación</h2>
+<p><b>Cámara y micrófono.</b> La aplicación solicita acceso a la cámara y al micrófono para realizar la videollamada. El video y el audio se envían directamente entre los dos teléfonos, cifrados mediante el protocolo estándar de WebRTC (DTLS-SRTP). La aplicación no graba ni almacena la llamada.</p>
+<p><b>Voz de quien habla.</b> Para convertir la voz en texto se usa el reconocimiento de voz del navegador Chrome. Cuando el teléfono lo permite, este proceso se realiza en el mismo teléfono. Cuando no es posible, Chrome envía el audio al servicio de reconocimiento de voz de Google, que se rige por las condiciones y la política de privacidad de Google. La pantalla de quien habla indica cuál de los dos modos se está usando.</p>
+<p><b>Texto de los subtítulos.</b> El texto se envía cifrado directamente al teléfono de la otra persona. No se guarda en ningún servidor y desaparece al terminar la llamada.</p>
+<p><b>Datos de conexión.</b> Para que los dos teléfonos se encuentren, la aplicación usa un servidor de señalización (PeerJS Cloud) y servidores STUN de Google. Estos servicios reciben datos técnicos de conexión, como el código de la sala y las direcciones IP. Durante la llamada, cada participante puede conocer la dirección IP pública del otro, por la forma en que funcionan las conexiones directas.</p>
+<p><b>Preferencias.</b> El tamaño de letra elegido se guarda solo en el teléfono de quien lo eligió.</p>
+
+<h2>Datos que la aplicación no recopila</h2>
+<p>La aplicación no pide nombre, correo ni número de teléfono. No usa cuentas de usuario, publicidad ni herramientas de análisis, y no comparte datos con terceros más allá de los servicios técnicos descritos arriba.</p>
+
+<h2>Acceso a la llamada</h2>
+<p>Cada llamada usa un enlace y una clave de 4 números de un solo uso. Solo una persona puede entrar. Tras varios intentos con clave incorrecta, la sala se descarta y se crea otra. Al colgar, el enlace deja de funcionar.</p>
+
+<h2>Alojamiento</h2>
+<p>La aplicación está alojada en GitHub Pages. GitHub puede registrar datos técnicos de acceso, como la dirección IP, según su propia política de privacidad.</p>
+
+<h2>Contacto</h2>
+<p>Responsable: <span class="pendiente">[completar nombre]</span><br>
+Correo de contacto: <span class="pendiente">[completar correo]</span></p>
+</main>
+</body>
+</html>

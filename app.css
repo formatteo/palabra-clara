@@ -1,0 +1,55 @@
+:root{
+  --bg:#0b0d10; --panel:#15191f; --text:#ffffff; --muted:#a9b1bc;
+  --accent:#2f9e5b; --accent2:#1f6fd1; --danger:#d93a3a; --sub:#ffe45c;
+  --cap-size:36px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;}
+body{overscroll-behavior:none}
+.screen{display:none;min-height:100%;flex-direction:column}
+.screen.on{display:flex}
+.center{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:22px;padding:28px;text-align:center}
+h1{font-size:34px;line-height:1.15}
+p.lead{font-size:20px;color:var(--muted);max-width:520px;line-height:1.4}
+button{font:inherit;border:0;border-radius:18px;cursor:pointer;color:#fff}
+.big{width:100%;max-width:520px;padding:26px 20px;font-size:28px;font-weight:700;background:var(--accent)}
+.big.blue{background:var(--accent2)}
+.mid{padding:16px 18px;font-size:20px;font-weight:600;background:#2a313b}
+.mid.green{background:var(--accent)}
+.linkbox{width:100%;max-width:520px;background:var(--panel);border-radius:14px;padding:16px;font-size:18px;word-break:break-all}
+.row{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;width:100%;max-width:520px}
+.row > button{flex:1}
+.status{font-size:18px;color:var(--muted)}
+.err{color:#ff8a8a}
+
+/* Pantalla de llamada */
+#call{height:100dvh;min-height:0}
+.videos{position:relative;background:#000;flex:0 0 auto;height:42dvh}
+.videos.guest{height:38dvh}
+#remoteVideo{width:100%;height:100%;object-fit:cover;background:#000}
+#localVideo{position:absolute;right:10px;bottom:10px;width:26%;max-width:150px;aspect-ratio:3/4;object-fit:cover;
+  border-radius:12px;border:2px solid rgba(255,255,255,.6);background:#222;transform:scaleX(-1)}
+#tapAudio{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:none;background:var(--accent2);padding:16px 22px;font-size:22px}
+.captions{flex:1;min-height:0;overflow-y:auto;padding:16px 18px;background:#000;display:flex;flex-direction:column}
+.captions > :first-child{margin-top:auto}
+.captions .line{font-size:var(--cap-size);line-height:1.25;font-weight:700;color:var(--text);margin:6px 0}
+.captions .line.old{color:#8d96a3;font-weight:600}
+.captions .interim{font-size:var(--cap-size);line-height:1.25;font-weight:700;color:var(--sub);min-height:1.25em}
+.captions .hint{font-size:22px;color:var(--muted)}
+.bar{display:flex;gap:10px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--panel);align-items:center}
+.bar button{padding:14px 16px;font-size:22px;font-weight:700;background:#2a313b;min-width:64px}
+.bar .hang{background:var(--danger);margin-left:auto}
+.bar .sizeLbl{font-size:16px;color:var(--muted)}
+.pill{position:absolute;left:10px;top:10px;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:999px;font-size:15px}
+.pill.ok{color:#7ee2a2}.pill.bad{color:#ff9b9b}
+
+/* Clave (PIN) */
+.pinbox{width:100%;max-width:520px;background:var(--panel);border-radius:14px;padding:16px;text-align:center}
+.pinbox .lbl{font-size:18px;color:var(--muted)}
+.pinbox .pin{font-size:56px;font-weight:800;letter-spacing:12px;color:var(--sub);margin-top:6px}
+.pinIn{width:100%;max-width:520px;font:inherit;font-size:44px;font-weight:800;letter-spacing:14px;text-align:center;
+  padding:16px;border-radius:16px;border:3px solid #3a4452;background:#0f1318;color:#fff}
+.pinIn:focus{outline:none;border-color:var(--accent2)}
+.small{font-size:16px;color:var(--muted)}
+.small a{color:#8fb8ff}
