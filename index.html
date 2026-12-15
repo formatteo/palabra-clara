@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#0b0d10">
 <title>Palabra Clara - Videollamada con subtítulos</title>
-<link rel="stylesheet" href="app.css?v=3.3">
+<link rel="stylesheet" href="app.css?v=3.4">
 <script src="lib/peerjs-1.5.5.min.js"></script>
 </head>
 <body>
@@ -19,7 +19,7 @@
     <p class="lead">Videollamada donde la otra persona <b>lee en pantalla</b> lo que usted dice.</p>
     <button class="big" id="btnHost">Iniciar llamada</button>
     <p class="status" id="homeStatus"></p>
-    <p class="small">Versión 3.3 · <a href="privacidad.html">Política de privacidad</a></p>
+    <p class="small">Versión 3.4 · <a href="privacidad.html">Política de privacidad</a></p>
   </div>
 </section>
 
@@ -37,6 +37,7 @@
       <div class="pin" id="pinBox">····</div>
     </div>
     <p class="status" id="waitStatus">Preparando…</p>
+    <details class="connlog" open><summary>Registro de conexión</summary><pre class="logtext"></pre><button class="logcopy">Copiar registro</button></details>
     <button class="mid" id="btnCancel">Cancelar</button>
   </div>
 </section>
@@ -49,6 +50,7 @@
     <input class="pinIn" id="pinIn" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" aria-label="Clave de 4 números">
     <button class="big blue" id="btnJoin">Entrar a la llamada</button>
     <p class="status" id="joinStatus"></p>
+    <details class="connlog" open><summary>Registro de conexión</summary><pre class="logtext"></pre><button class="logcopy">Copiar registro</button></details>
   </div>
 </section>
 
@@ -61,9 +63,10 @@
     <button id="tapAudio">Tocar para activar sonido</button>
   </div>
   <div class="captions" id="captions"></div>
+  <details class="connlog incall"><summary>Registro de conexión</summary><pre class="logtext"></pre><button class="logcopy">Copiar registro</button></details>
   <div class="bar" id="bar"></div>
 </section>
 
-<script src="app.js?v=3.3"></script>
+<script src="app.js?v=3.4"></script>
 </body>
 </html>

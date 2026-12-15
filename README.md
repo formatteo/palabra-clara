@@ -54,3 +54,10 @@ Respaldos: ramas `respaldo-v1.5` y `respaldo-v2.0`.
 - El indicador «audio recibido» usa las estadísticas de la conexión (el medidor anterior marcaba «sin señal» aunque el audio llegaba).
 - Se quitó el botón «Altavoz»; «Salida» permite volver al modo llamada si fuera necesario.
 - Respaldo de la versión anterior: rama `respaldo-v3.2`.
+
+## v3.4 (registro de conexión)
+
+- Registro de conexión con hora en las pantallas de espera, de entrada y de llamada, con botón «Copiar registro».
+- Registra servidor, desconexiones, reconexiones, cambios de sala, solicitudes, clave, estados ICE, llamada, errores y paso a segundo plano de la app.
+- Solo registra: no cambia la lógica de conexión.
+- Respaldo de la versión anterior: rama `respaldo-v3.3`.

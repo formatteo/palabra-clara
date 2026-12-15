@@ -188,6 +188,17 @@ class MainActivity : Activity() {
         }
     }
 
+    // Registro de conexión: avisar a la página cuando la app pasa a segundo plano o vuelve
+    override fun onPause() {
+        super.onPause()
+        sendToPage("{\"t\":\"life\",\"s\":\"pause\"}")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        sendToPage("{\"t\":\"life\",\"s\":\"resume\"}")
+    }
+
     @Deprecated("Navegación hacia atrás dentro de la página")
     override fun onBackPressed() {
         if (web.canGoBack()) web.goBack() else super.onBackPressed()
@@ -211,7 +222,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun setAudioMode(mode: String) { main.post { audio.setAudioMode(mode == "media") } }
         @JavascriptInterface fun share(text: String) {
             main.post {
-                val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text.take(500)) }
+                val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text.take(8000)) }
                 try { startActivity(Intent.createChooser(send, "Compartir enlace")) } catch (_: Exception) {}
             }
         }

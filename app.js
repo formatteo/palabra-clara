@@ -6,6 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
+  const APP_VERSION = '3.4';
   const MAX_LINES = 6;                     // frases visibles en pantalla de quien lee
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
   const MAX_PIN_FAILS = 5;                 // intentos fallidos antes de cambiar la sala
@@ -34,6 +35,34 @@
   const newPin = () => randomFrom('0123456789', 4);
   const isLocalPage = () => !/^https?:$/.test(location.protocol) || !window.isSecureContext;
 
+  // ---------- Registro de conexión (solo registra; no cambia el comportamiento) ----------
+  const LOG_MAX = 80;
+  const connLog = [];                                         // { t, msg, n }
+  function hhmmss(){ const d = new Date(); const z = n => String(n).padStart(2, '0'); return z(d.getHours()) + ':' + z(d.getMinutes()) + ':' + z(d.getSeconds()) + '.' + String(d.getMilliseconds()).padStart(3, '0'); }
+  function logLines(){ return connLog.map(e => e.t + '  ' + e.msg + (e.n > 1 ? '  (×' + e.n + ')' : '')); }
+  function clog(msg){
+    const last = connLog[connLog.length - 1], prev2 = connLog[connLog.length - 2];
+    if (last && last.msg === msg) { last.n++; last.t = hhmmss(); }              // repetido seguido
+    else if (prev2 && prev2.msg === msg) { prev2.n++; prev2.t = hhmmss(); }     // repetido alternado (dos mensajes en bucle)
+    else connLog.push({ t: hhmmss(), msg, n: 1 });
+    if (connLog.length > LOG_MAX) connLog.splice(0, connLog.length - LOG_MAX);
+    const text = logLines().join('\n');
+    document.querySelectorAll('.logtext').forEach(el => { el.textContent = text; el.scrollTop = el.scrollHeight; });
+  }
+  const shortId = id => (id || '').slice(-6);
+  // Vigila el estado de la conexión directa (ICE) de un canal de datos o de una llamada
+  function watchIce(obj, label){
+    let tries = 0;
+    const hook = () => {
+      const pc = obj && obj.peerConnection;
+      if (!pc) { if (++tries < 50) setTimeout(hook, 100); return; }
+      if (pc.__watched) return; pc.__watched = true;
+      pc.addEventListener('iceconnectionstatechange', () => clog(label + ' · ICE: ' + pc.iceConnectionState));
+      pc.addEventListener('connectionstatechange', () => clog(label + ' · conexión: ' + pc.connectionState));
+    };
+    hook();
+  }
+
   let peer = null, call = null, conn = null, localStream = null, wakeLock = null;
   let role = null; // 'host' (habla) | 'guest' (lee)
 
@@ -61,6 +90,7 @@
       nativeNode.port.postMessage(f, [f.buffer]);
     } else if (m.t === 'asr' && nativeHandlers.asr) nativeHandlers.asr(m);
     else if (m.t === 'state' && nativeHandlers.state) nativeHandlers.state(m);
+    else if (m.t === 'life') clog('App Android: ' + (m.s === 'pause' ? 'en segundo plano' : m.s === 'resume' ? 'de vuelta en pantalla' : String(m.s)));
   }
   async function nativeAudioTrack(){
     nativeCtx = new AudioContext({ sampleRate: 16000 });
@@ -105,7 +135,10 @@
   async function keepAwake(){
     try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && role) keepAwake(); });
+  document.addEventListener('visibilitychange', () => {
+    clog('Pantalla: ' + (document.visibilityState === 'visible' ? 'visible' : 'oculta (segundo plano)'));
+    if (document.visibilityState === 'visible' && role) keepAwake();
+  });
 
   // ---------- Cámara: diagnóstico, reintento y cambio de cámara ----------
   let camInfo = '', camTimer = null, camRetries = 0, camBusy = false, camFacing = 'user';
@@ -251,6 +284,7 @@
     try { doHangUp(); } finally { hanging = false; }
   }
   function doHangUp(){
+    clog('Colgar (' + (role || 'sin rol') + ')');
     stopRecognition();
     if (NATIVE && role === 'host') stopNativeAudio();
     clearInterval(camTimer); camInfo = ''; camFacing = 'user'; $('localVideo').classList.remove('back');
@@ -306,6 +340,7 @@
 
   async function startHost(){
     role = 'host';
+    clog('── Iniciar llamada · Versión ' + APP_VERSION + (NATIVE ? ' (app)' : ' (navegador)'));
     if (!NATIVE) {
       ensureAudioCtx();                                       // requiere el toque del usuario
       prepareLocalSpeech();                                   // se inicia con el toque del usuario
@@ -325,26 +360,36 @@
     $('waitStatus').textContent = 'Conectando con el servidor…';
     show('waiting');
 
+    clog('── Sala creada: ' + code + ' (intento ' + (attempt + 1) + ')' + (notice ? ' · ' + notice : ''));
     const p = new Peer(ID_PREFIX + code, PEER_OPTS);
     peer = p;
-    p.on('open', () => { $('waitStatus').textContent = (notice ? notice + ' ' : '') + 'Esperando que la otra persona abra el enlace y escriba la clave…'; });
+    p.on('open', id => { clog('Servidor: conectado como ' + id); $('waitStatus').textContent = (notice ? notice + ' ' : '') + 'Esperando que la otra persona abra el enlace y escriba la clave…'; });
     p.on('error', err => {
-      if (err.type === 'unavailable-id' && attempt < 3) { try { p.destroy(); } catch {} openRoom(attempt + 1, notice); return; }
+      clog('Servidor: error «' + err.type + '» ' + (err.message || '') + (peer === p ? '' : ' (sala antigua)'));
+      if (err.type === 'unavailable-id' && attempt < 3) { clog('Código de sala ocupado → se crea una sala NUEVA (el enlace anterior deja de servir)'); try { p.destroy(); } catch {} openRoom(attempt + 1, notice); return; }
       if (err.type === 'peer-unavailable') return;
       $('waitStatus').textContent = 'Error de conexión: ' + err.type;
     });
-    p.on('disconnected', () => { if (peer === p) { try { p.reconnect(); } catch {} } });
+    p.on('disconnected', () => { clog('Servidor: desconectado' + (peer === p ? ' → reconectando con el mismo código' : ' (sala antigua)')); if (peer === p) { try { p.reconnect(); } catch (e) { clog('Reconexión falló: ' + (e && e.message || e)); } } });
+    p.on('close', () => clog('Servidor: sala ' + code + ' cerrada'));
 
     // Control de acceso: solo una persona, y solo con la clave correcta
     p.on('connection', c => {
+      clog('Solicitud de conexión de …' + shortId(c.peer));
+      watchIce(c, 'Canal …' + shortId(c.peer));
+      c.on('open', () => clog('Canal abierto con …' + shortId(c.peer)));
+      c.on('close', () => clog('Canal cerrado con …' + shortId(c.peer)));
+      c.on('error', e => clog('Canal: error ' + (e && (e.type || e.message) || e)));
       if (authorizedPeer) {                                   // sala ocupada: rechazar
+        clog('Sala ocupada → se rechaza a …' + shortId(c.peer));
         c.on('open', () => { safeSend(c, { t: 'reject' }); closeLater(c); });
         notifyRejected();
         return;
       }
       let authed = false;
-      const timer = setTimeout(() => { if (!authed) { try { c.close(); } catch {} } }, AUTH_TIMEOUT_MS);
+      const timer = setTimeout(() => { if (!authed) { clog('Plazo de clave agotado (' + (AUTH_TIMEOUT_MS / 1000) + ' s desde la solicitud) → se cierra la conexión de …' + shortId(c.peer)); try { c.close(); } catch {} } }, AUTH_TIMEOUT_MS);
       c.on('data', msg => {
+        if (!authed && msg && msg.t === 'auth') clog('Clave recibida: ' + (msg.pin === roomPin ? 'correcta' : 'incorrecta'));
         if (authed) return;                                   // quien lee no envía nada después de entrar
         if (!msg || msg.t !== 'auth' || typeof msg.pin !== 'string') { try { c.close(); } catch {} return; }
         if (authorizedPeer) { safeSend(c, { t: 'reject' }); closeLater(c); return; }
@@ -364,11 +409,17 @@
     });
 
     p.on('call', incoming => {
-      if (!authorizedPeer || incoming.peer !== authorizedPeer || call) { try { incoming.close(); } catch {} return; }
+      if (!authorizedPeer || incoming.peer !== authorizedPeer || call) {
+        clog('Llamada de …' + shortId(incoming.peer) + ' rechazada (' + (!authorizedPeer ? 'sin clave validada' : incoming.peer !== authorizedPeer ? 'otra persona' : 'ya hay llamada') + ')');
+        try { incoming.close(); } catch {} return;
+      }
+      clog('Llamada entrante de …' + shortId(incoming.peer) + ' → se contesta');
       call = incoming;
+      watchIce(call, 'Llamada');
       call.answer(localStream);
-      call.on('stream', s => { enterCallHost(); attachRemote(s); });
-      call.on('close', () => { if (role === 'host') hangUp(); });
+      call.on('stream', s => { clog('Llamada: video y audio recibidos'); enterCallHost(); attachRemote(s); });
+      call.on('close', () => { clog('Llamada cerrada'); if (role === 'host') hangUp(); });
+      call.on('error', e => clog('Llamada: error ' + (e && (e.type || e.message) || e)));
     });
 
     $('btnShare').onclick = async () => {
@@ -746,15 +797,19 @@
     if (pin.length !== 4) { setJoinStatus('Escriba la clave de 4 números que le enviaron.', true); $('pinIn').focus(); return; }
     if (role) return;
     role = 'guest';
+    clog('── Entrando a la sala ' + code + ' · Versión ' + APP_VERSION + (NATIVE ? ' (app)' : ' (navegador)'));
     setJoinStatus('Pidiendo acceso a cámara y micrófono…');
     try { if (!localStream) localStream = await getMedia(); }
     catch (e) { role = null; setJoinStatus(mediaError(e), true); return; }
     setJoinStatus('Conectando…');
+    clog('Cámara y micrófono: concedidos');
 
     const hostId = ID_PREFIX + code;
     const p = new Peer(PEER_OPTS);
     peer = p;
+    let step = 'conectando al servidor';
     const fail = text => {
+      clog('FALLA en el paso «' + step + '»: ' + text);
       clearTimeout(guard);
       setJoinStatus(text, true);
       try { p.destroy(); } catch {}
@@ -762,6 +817,7 @@
       conn = null; call = null; role = null;
     };
     p.on('error', err => {
+      clog('Servidor: error «' + err.type + '» ' + (err.message || ''));
       if ($('call').classList.contains('on')) return;
       fail(err.type === 'peer-unavailable' ? 'La llamada aún no está abierta o ya terminó.' : 'Error de conexión: ' + err.type);
     });
@@ -769,18 +825,28 @@
     const guard = setTimeout(() => {
       if (!authed && peer === p) fail('No se pudo conectar. La llamada no está disponible o ya terminó.');
     }, 15000);
-    p.on('open', () => {
+    p.on('disconnected', () => clog('Servidor: desconectado'));
+    p.on('open', id => {
+      clog('Servidor: conectado como …' + shortId(id));
+      step = 'solicitando la sala ' + code;
+      clog('Solicitando conexión a la sala ' + code);
       const c = p.connect(hostId, { reliable: true });
       conn = c;
-      c.on('open', () => safeSend(c, { t: 'auth', pin }));
+      watchIce(c, 'Canal');
+      c.on('error', e => clog('Canal: error ' + (e && (e.type || e.message) || e)));
+      c.on('open', () => { step = 'esperando respuesta a la clave'; clog('Canal abierto → clave enviada'); safeSend(c, { t: 'auth', pin }); });
       c.on('data', msg => {
         if (!msg || typeof msg.t !== 'string') return;
         if (!authed) {
           if (msg.t === 'auth-ok') {
             authed = true; clearTimeout(guard);
+            step = 'iniciando la llamada';
+            clog('Clave aceptada → iniciando llamada');
             call = p.call(hostId, localStream);
-            call.on('stream', s => { enterCallGuest(); attachRemote(s); });
-            call.on('close', () => { if (role === 'guest') hangUp(); });
+            watchIce(call, 'Llamada');
+            call.on('stream', s => { clog('Llamada: video y audio recibidos'); enterCallGuest(); attachRemote(s); });
+            call.on('close', () => { clog('Llamada cerrada'); if (role === 'guest') hangUp(); });
+            call.on('error', e => clog('Llamada: error ' + (e && (e.type || e.message) || e)));
           } else if (msg.t === 'auth-fail') {
             fail('Clave incorrecta. Revísela e intente de nuevo.');
           } else if (msg.t === 'reject') {
@@ -791,7 +857,7 @@
         onCaption(msg);
       });
       c.on('open', () => setPill('Subtítulos activos', true));
-      c.on('close', () => { if (authed) setPill('Subtítulos desconectados', false); });
+      c.on('close', () => { clog('Canal cerrado'); if (authed) setPill('Subtítulos desconectados', false); });
     });
   }
 
@@ -861,6 +927,11 @@
   }
 
   // ---------- Arranque ----------
+  document.querySelectorAll('.logcopy').forEach(b => b.addEventListener('click', async () => {
+    const text = 'Registro Palabra Clara ' + APP_VERSION + '\n' + logLines().join('\n');
+    try { await navigator.clipboard.writeText(text); b.textContent = 'Copiado'; setTimeout(() => { b.textContent = 'Copiar registro'; }, 2000); return; } catch {}
+    if (NATIVE && typeof window.PalabraNative.share === 'function') { try { window.PalabraNative.share(text); } catch {} }
+  }));
   $('btnHost').onclick = () => startHost();
   $('btnCancel').onclick = hangUp;
   $('pinIn').addEventListener('input', () => { $('pinIn').value = $('pinIn').value.replace(/\D/g, '').slice(0, 4); });
