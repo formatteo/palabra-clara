@@ -40,3 +40,10 @@ Respaldos: ramas `respaldo-v1.5` y `respaldo-v2.0`.
 - Botones «Cámara» (delantera/trasera) y «Altavoz/Auricular» en la app.
 - Botón grande «Abrir en la app Palabra Clara» al abrir el enlace en Chrome de Android.
 - Respaldo de la versión anterior: rama `respaldo-v3.0`.
+
+## v3.2 (pruebas de sonido)
+
+- Indicador «audio recibido» en el diagnóstico de quien habla.
+- Botón «Probar sonido» (dos tonos: elemento de audio y Web Audio) y botón «Salida» con tres modos: normal, Web Audio y multimedia.
+- Quien lee ve «Su micrófono: enviando sonido / en silencio».
+- Respaldo de la versión anterior: rama `respaldo-v3.1`.

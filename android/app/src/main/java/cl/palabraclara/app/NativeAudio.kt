@@ -107,6 +107,20 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         try { am.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
     }
 
+    /** Prueba de salida: "media" = modo normal de Android (multimedia); "call" = modo llamada. */
+    @Suppress("DEPRECATION")
+    fun setAudioMode(media: Boolean) {
+        try {
+            if (media) {
+                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice() else am.isSpeakerphoneOn = false
+                am.mode = AudioManager.MODE_NORMAL
+            } else {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                routeOutput(true)
+            }
+        } catch (_: Exception) {}
+    }
+
     /** Altavoz (true) o auricular (false); también lo usa quien lee en la app. */
     fun setSpeaker(on: Boolean) {
         speaker = on

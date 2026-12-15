@@ -159,6 +159,69 @@
     if (NATIVE && typeof window.PalabraNative.setSpeaker === 'function') { try { window.PalabraNative.setSpeaker(on); } catch {} }
   }
 
+  // ---------- Pruebas de sonido: nivel del audio recibido, tono de prueba y modos de salida ----------
+  let outCtx = null, remoteMeter = null, remoteLevel = 0, levelTimer = null, audioInfo = '';
+  let soundMode = 0, webAudioSrc = null;
+  const SOUND_MODES = ['normal', 'Web Audio', 'multimedia'];
+  function ensureOutCtx(){
+    try { if (!outCtx) outCtx = new (window.AudioContext || window.webkitAudioContext)(); if (outCtx.state === 'suspended') outCtx.resume(); } catch {}
+    return outCtx;
+  }
+  function rms(an){ const a = new Float32Array(an.fftSize); an.getFloatTimeDomainData(a); let x = 0; for (let i = 0; i < a.length; i++) x += a[i] * a[i]; return Math.sqrt(x / a.length); }
+  function renderAnyDiag(){ if (role === 'host') { if (NATIVE) renderNativeDiag(); else renderDiag(); } }
+  function startRemoteMeter(stream){
+    try {
+      const ctx = ensureOutCtx(); if (!ctx) return;
+      remoteMeter = ctx.createAnalyser(); remoteMeter.fftSize = 1024;
+      ctx.createMediaStreamSource(stream).connect(remoteMeter);
+    } catch {}
+    clearInterval(levelTimer); remoteLevel = 0;
+    levelTimer = setInterval(() => {
+      const st = $('remoteVideo').srcObject, at = st && st.getAudioTracks()[0];
+      if (remoteMeter) remoteLevel = Math.max(rms(remoteMeter), remoteLevel * 0.6);
+      audioInfo = 'audio recibido ' + (!at ? 'sin pista' : at.readyState !== 'live' ? 'terminado' :
+        (remoteLevel > 0.01 ? 'sí (' + remoteLevel.toFixed(3) + ')' : 'sin señal')) + ' · salida ' + SOUND_MODES[soundMode];
+      renderAnyDiag();
+    }, 500);
+  }
+  function applySoundMode(){
+    const v = $('remoteVideo'), st = v.srcObject;
+    if (webAudioSrc) { try { webAudioSrc.disconnect(); } catch {} webAudioSrc = null; }
+    if (NATIVE && typeof window.PalabraNative.setAudioMode === 'function') { try { window.PalabraNative.setAudioMode(soundMode === 2 ? 'media' : 'call'); } catch {} }
+    if (soundMode === 1 && st) {
+      v.muted = true;
+      try { const ctx = ensureOutCtx(); webAudioSrc = ctx.createMediaStreamSource(st); webAudioSrc.connect(ctx.destination); } catch {}
+    } else {
+      v.muted = false;
+      try { v.play(); } catch {}
+    }
+  }
+  // Tono de prueba: primero por un elemento de audio (mismo camino que la voz) y luego por Web Audio
+  function wavTone(freq, secs){
+    const rate = 16000, n = Math.floor(rate * secs), b = new ArrayBuffer(44 + n * 2), d = new DataView(b);
+    const w = (o, str) => { for (let i = 0; i < str.length; i++) d.setUint8(o + i, str.charCodeAt(i)); };
+    w(0, 'RIFF'); d.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true);
+    d.setUint16(22, 1, true); d.setUint32(24, rate, true); d.setUint32(28, rate * 2, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true);
+    w(36, 'data'); d.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) d.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * freq * i / rate) * 12000), true);
+    return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+  }
+  function testTone(){
+    try { const a = new Audio(wavTone(440, 0.7)); a.play().catch(() => {}); } catch {}
+    setTimeout(() => {
+      try { const ctx = ensureOutCtx(); const o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = 880; g.gain.value = 0.3; o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.7); } catch {}
+    }, 1100);
+  }
+  function addSoundTools(){
+    const box = document.createElement('div'); box.className = 'tools';
+    const t = document.createElement('button'); t.textContent = 'Probar sonido'; t.id = 'btnTone'; t.onclick = testTone;
+    const m = document.createElement('button'); m.id = 'btnMode'; m.textContent = 'Salida: ' + SOUND_MODES[soundMode];
+    m.onclick = () => { soundMode = (soundMode + 1) % SOUND_MODES.length; m.textContent = 'Salida: ' + SOUND_MODES[soundMode]; applySoundMode(); };
+    box.append(t, m);
+    $('diag').after(box);
+  }
+
   function attachRemote(stream){
     if (NATIVE) setSpeaker(speakerOn);                          // asegurar que el sonido salga por el altavoz
     const v = $('remoteVideo');
@@ -166,6 +229,7 @@
     v.srcObject = stream;
     const p = v.play();
     if (p && p.catch) p.catch(err => { if (err && err.name === 'NotAllowedError') $('tapAudio').style.display = 'block'; });
+    if (role === 'host') { startRemoteMeter(stream); if (soundMode) applySoundMode(); }
   }
   $('tapAudio').onclick = () => { $('remoteVideo').play().catch(()=>{}); $('tapAudio').style.display = 'none'; };
 
@@ -183,6 +247,10 @@
     stopRecognition();
     if (NATIVE && role === 'host') stopNativeAudio();
     clearInterval(camTimer); camInfo = ''; camFacing = 'user'; $('localVideo').classList.remove('back');
+    clearInterval(levelTimer); clearInterval(micTimer); audioInfo = ''; remoteMeter = null;
+    if (webAudioSrc) { try { webAudioSrc.disconnect(); } catch {} webAudioSrc = null; }
+    if (soundMode === 2 && NATIVE) { try { window.PalabraNative.setAudioMode('call'); } catch {} }
+    soundMode = 0; $('remoteVideo').muted = false;
     try { conn && conn.close(); } catch {}
     try { call && call.close(); } catch {}
     try { peer && peer.destroy(); } catch {}                  // la sala queda inutilizable: un solo uso
@@ -328,6 +396,7 @@
     $('videos').classList.remove('guest');
     $('localVideo').srcObject = localStream;
     $('captions').innerHTML = '<div class="hint" id="hint"></div><div class="diag" id="diag"></div><div class="interim" id="interim"></div>';
+    addSoundTools();
     $('captions').style.setProperty('--cap-size', '24px');
     setPill('Activando subtítulos…', false);
     $('bar').innerHTML = '';
@@ -415,7 +484,7 @@
     const st = strategies[strat];
     d.textContent = 'Diagnóstico: ' + (st ? st.name : '—') + ' · inicios ' + diag.starts + ' · audio ' + diag.audio +
       ' · sonido ' + diag.sound + ' · voz ' + diag.speech + ' · resultados ' + diag.results +
-      ' · sin voz ' + diag.noSpeech + ' · recuperaciones ' + diag.cycles + ' · error ' + diag.lastErr + (camInfo ? ' · ' + camInfo : '');
+      ' · sin voz ' + diag.noSpeech + ' · recuperaciones ' + diag.cycles + ' · error ' + diag.lastErr + (camInfo ? ' · ' + camInfo : '') + (audioInfo ? ' · ' + audioInfo : '');
   }
 
   // Medidor de volumen (se procesa en el teléfono; no graba ni envía nada)
@@ -482,7 +551,7 @@
   function renderNativeDiag(){
     const d = $('diag'); if (!d) return;
     d.textContent = 'Diagnóstico (app): ' + (nativeEngine || '—') + ' · sesiones ' + diag.starts + ' · voz ' + diag.speech +
-      ' · resultados ' + diag.results + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '') + (camInfo ? ' · ' + camInfo : '');
+      ' · resultados ' + diag.results + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '') + (camInfo ? ' · ' + camInfo : '') + (audioInfo ? ' · ' + audioInfo : '');
   }
   function startNativeRecognition(){
     wantRec = true;
@@ -723,13 +792,34 @@
     });
   }
 
+  // Quien lee ve si su micrófono está enviando sonido
+  let micTimer = null;
+  function startMicIndicator(){
+    clearInterval(micTimer);
+    let an = null;
+    try {
+      const t = localStream && localStream.getAudioTracks()[0];
+      const ctx = ensureOutCtx();
+      if (t && ctx) { an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(new MediaStream([t])).connect(an); }
+    } catch {}
+    let peak = 0;
+    micTimer = setInterval(() => {
+      const el = $('micInfo'); if (!el) { clearInterval(micTimer); return; }
+      const t = localStream && localStream.getAudioTracks()[0];
+      if (!t || t.readyState !== 'live') { el.textContent = 'Su micrófono: no disponible'; return; }
+      if (an) peak = Math.max(rms(an), peak * 0.6);
+      el.textContent = 'Su micrófono: ' + (peak > 0.01 ? 'enviando sonido' : 'en silencio');
+    }, 500);
+  }
+
   function enterCallGuest(){
     if ($('call').classList.contains('on')) return;
     startCamWatch();
     $('videos').classList.add('guest');
     $('localVideo').srcObject = localStream;
     $('captions').style.removeProperty('--cap-size');
-    $('captions').innerHTML = '<div class="interim" id="interim"></div>';
+    $('captions').innerHTML = '<div class="micinfo" id="micInfo"></div><div class="interim" id="interim"></div>';
+    startMicIndicator();
     applySize();
     $('bar').innerHTML = ''; $('bar').classList.remove('many');
     const minus = document.createElement('button'); minus.textContent = 'A−'; minus.setAttribute('aria-label', 'Letra más chica');

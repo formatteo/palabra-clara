@@ -63,3 +63,7 @@ button{font:inherit;border:0;border-radius:18px;cursor:pointer;color:#fff}
 .bar.many{gap:8px}
 .bar.many button{flex:1;font-size:17px;padding:14px 6px}
 .bar.many .hang{margin-left:0}
+/* v3.2: pruebas de sonido */
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 8px}
+.tools button{font-size:15px;font-weight:600;padding:8px 12px;border-radius:12px;background:#2a313b;color:#fff}
+.micinfo{font-size:16px;color:#8d96a3;margin-bottom:6px}
