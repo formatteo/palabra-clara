@@ -47,6 +47,7 @@
   let nativePort = null, nativeCtx = null, nativeNode = null, nativeEngine = '';
   const nativeHandlers = { asr: null, state: null };
   if (NATIVE) {
+    document.documentElement.classList.add('native');
     window.addEventListener('message', e => {
       if (e.data === 'palabra-port' && e.ports && e.ports[0]) { nativePort = e.ports[0]; nativePort.onmessage = onNativeMessage; }
     });
@@ -106,7 +107,60 @@
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && role) keepAwake(); });
 
+  // ---------- Cámara: diagnóstico, reintento y cambio de cámara ----------
+  let camInfo = '', camTimer = null, camRetries = 0, camBusy = false, camFacing = 'user';
+  function videoSender(){
+    const pc = call && call.peerConnection;
+    return pc ? pc.getSenders().find(x => x.track && x.track.kind === 'video') || null : null;
+  }
+  async function replaceVideo(constraints){
+    const s = await navigator.mediaDevices.getUserMedia({ video: constraints, audio: false });
+    const nt = s.getVideoTracks()[0];
+    const old = localStream.getVideoTracks()[0];
+    const sender = videoSender();
+    if (sender) await sender.replaceTrack(nt);
+    if (old) { localStream.removeTrack(old); old.stop(); }
+    localStream.addTrack(nt);
+    const v = $('localVideo'); v.srcObject = null; v.srcObject = localStream;
+    try { await v.play(); } catch {}
+  }
+  function camState(){
+    const v = $('localVideo'), t = localStream && localStream.getVideoTracks()[0];
+    const ok = !!(t && t.readyState === 'live' && !t.muted && v.videoWidth > 0);
+    camInfo = 'cámara ' + (ok ? v.videoWidth + '×' + v.videoHeight
+      : (t ? t.readyState + (t.muted ? ', sin imagen' : '') + ', ' + v.videoWidth + '×' + v.videoHeight : 'sin pista'));
+    return ok;
+  }
+  function startCamWatch(){
+    clearInterval(camTimer); camRetries = 0;
+    camTimer = setInterval(async () => {
+      if (!role || !$('call').classList.contains('on')) { clearInterval(camTimer); return; }
+      const ok = camState();
+      if (role === 'host') { if (NATIVE) renderNativeDiag(); else renderDiag(); }
+      if (!ok && camRetries < 2 && !camBusy) {                  // sin imagen: volver a pedir la cámara
+        camBusy = true; camRetries++;
+        try { await replaceVideo(camRetries === 1 ? true : { facingMode: camFacing }); }
+        catch (e) { camInfo = 'cámara error ' + (e && e.name || ''); }
+        camBusy = false;
+      }
+    }, 3000);
+  }
+  async function switchCamera(){
+    if (camBusy) return;
+    camBusy = true;
+    camFacing = camFacing === 'user' ? 'environment' : 'user';
+    try { await replaceVideo({ facingMode: camFacing }); } catch {}
+    $('localVideo').classList.toggle('back', camFacing === 'environment');
+    camBusy = false;
+  }
+  let speakerOn = true;
+  function setSpeaker(on){
+    speakerOn = on;
+    if (NATIVE && typeof window.PalabraNative.setSpeaker === 'function') { try { window.PalabraNative.setSpeaker(on); } catch {} }
+  }
+
   function attachRemote(stream){
+    if (NATIVE) setSpeaker(speakerOn);                          // asegurar que el sonido salga por el altavoz
     const v = $('remoteVideo');
     if (v.srcObject === stream) return;           // PeerJS puede entregar el mismo stream dos veces
     v.srcObject = stream;
@@ -119,10 +173,16 @@
   function safeSend(c, msg){ try { if (c && c.open) c.send(msg); } catch {} }
   function closeLater(c){ setTimeout(() => { try { c.close(); } catch {} }, 400); }
 
+  let hanging = false;
   function hangUp(){
-    if (!role && !peer) return;                               // ya se colgó
+    if (hanging || (!role && !peer)) return;                  // ya se está colgando o ya se colgó
+    hanging = true;
+    try { doHangUp(); } finally { hanging = false; }
+  }
+  function doHangUp(){
     stopRecognition();
     if (NATIVE && role === 'host') stopNativeAudio();
+    clearInterval(camTimer); camInfo = ''; camFacing = 'user'; $('localVideo').classList.remove('back');
     try { conn && conn.close(); } catch {}
     try { call && call.close(); } catch {}
     try { peer && peer.destroy(); } catch {}                  // la sala queda inutilizable: un solo uso
@@ -280,8 +340,13 @@
       if (t.enabled) startRecognition(); else stopRecognition();
     };
     const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
+    const cam = document.createElement('button'); cam.textContent = 'Cámara'; cam.setAttribute('aria-label', 'Cambiar cámara'); cam.onclick = switchCamera;
+    startCamWatch();
     if (NATIVE) {
-      $('bar').append(mute, hang);                            // en la app nativa no hace falta «Solo texto»
+      const spk = document.createElement('button'); spk.id = 'btnSpk'; spk.textContent = 'Altavoz';
+      spk.onclick = () => { setSpeaker(!speakerOn); spk.textContent = speakerOn ? 'Altavoz' : 'Auricular'; };
+      $('bar').classList.add('many');
+      $('bar').append(mute, cam, spk, hang);                  // en la app nativa no hace falta «Solo texto»
       show('call');
       keepAwake();
       updateHint();
@@ -290,7 +355,8 @@
     }
     const only = document.createElement('button'); only.textContent = 'Solo texto'; only.id = 'btnTextOnly';
     only.onclick = () => setTextOnly(!textOnly);
-    $('bar').append(mute, only, hang);
+    $('bar').classList.add('many');
+    $('bar').append(mute, only, cam, hang);
     show('call');
     keepAwake();
     updateHint();
@@ -349,7 +415,7 @@
     const st = strategies[strat];
     d.textContent = 'Diagnóstico: ' + (st ? st.name : '—') + ' · inicios ' + diag.starts + ' · audio ' + diag.audio +
       ' · sonido ' + diag.sound + ' · voz ' + diag.speech + ' · resultados ' + diag.results +
-      ' · sin voz ' + diag.noSpeech + ' · recuperaciones ' + diag.cycles + ' · error ' + diag.lastErr;
+      ' · sin voz ' + diag.noSpeech + ' · recuperaciones ' + diag.cycles + ' · error ' + diag.lastErr + (camInfo ? ' · ' + camInfo : '');
   }
 
   // Medidor de volumen (se procesa en el teléfono; no graba ni envía nada)
@@ -416,7 +482,7 @@
   function renderNativeDiag(){
     const d = $('diag'); if (!d) return;
     d.textContent = 'Diagnóstico (app): ' + (nativeEngine || '—') + ' · sesiones ' + diag.starts + ' · voz ' + diag.speech +
-      ' · resultados ' + diag.results + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '');
+      ' · resultados ' + diag.results + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '') + (camInfo ? ' · ' + camInfo : '');
   }
   function startNativeRecognition(){
     wantRec = true;
@@ -659,12 +725,13 @@
 
   function enterCallGuest(){
     if ($('call').classList.contains('on')) return;
+    startCamWatch();
     $('videos').classList.add('guest');
     $('localVideo').srcObject = localStream;
     $('captions').style.removeProperty('--cap-size');
     $('captions').innerHTML = '<div class="interim" id="interim"></div>';
     applySize();
-    $('bar').innerHTML = '';
+    $('bar').innerHTML = ''; $('bar').classList.remove('many');
     const minus = document.createElement('button'); minus.textContent = 'A−'; minus.setAttribute('aria-label', 'Letra más chica');
     const plus = document.createElement('button'); plus.textContent = 'A+'; plus.setAttribute('aria-label', 'Letra más grande');
     const lbl = document.createElement('span'); lbl.className = 'sizeLbl'; lbl.textContent = 'Tamaño de letra';
@@ -710,10 +777,13 @@
     show('join');
     if (!NATIVE && /Android/i.test(navigator.userAgent)) {
       const a = document.createElement('a');
-      a.href = 'intent://sala?c=' + sala + '#Intent;scheme=palabraclara;package=' + ANDROID_PACKAGE + ';end';
-      a.textContent = '¿Tiene la app Palabra Clara? Abrir en la app';
-      const pa = document.createElement('p'); pa.className = 'small'; pa.appendChild(a);
-      $('joinStatus').after(pa);
+      a.className = 'appbtn';
+      a.href = 'intent://sala?c=' + sala + '#Intent;scheme=palabraclara;package=' + ANDROID_PACKAGE +
+        ';S.browser_fallback_url=' + encodeURIComponent(location.href) + ';end';
+      a.textContent = 'Abrir en la app Palabra Clara';
+      const pa = document.createElement('p'); pa.className = 'small'; pa.textContent = 'Si tiene la app instalada, tóquelo. Si no, escriba la clave aquí abajo.';
+      const lead = document.querySelector('#join .lead');
+      lead.before(a, pa);
     }
     $('btnJoin').onclick = () => startGuest(sala);
     $('pinIn').addEventListener('keydown', e => { if (e.key === 'Enter') startGuest(sala); });

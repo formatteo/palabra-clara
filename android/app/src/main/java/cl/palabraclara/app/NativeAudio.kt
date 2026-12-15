@@ -107,7 +107,15 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         try { am.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
     }
 
-    /** Audífonos si están conectados; si no, altavoz. */
+    /** Altavoz (true) o auricular (false); también lo usa quien lee en la app. */
+    fun setSpeaker(on: Boolean) {
+        speaker = on
+        routeOutput(true)
+    }
+
+    @Volatile private var speaker = true
+
+    /** Audífonos si están conectados; si no, altavoz o auricular según la preferencia. */
     @Suppress("DEPRECATION")
     private fun routeOutput(on: Boolean) {
         try {
@@ -118,10 +126,11 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
                     it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
                         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
                 }
-                val target = headset ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                val wanted = if (speaker) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                val target = headset ?: devices.firstOrNull { it.type == wanted }
                 if (target != null) am.setCommunicationDevice(target)
             } else {
-                am.isSpeakerphoneOn = on && !am.isWiredHeadsetOn && !am.isBluetoothScoOn
+                am.isSpeakerphoneOn = on && speaker && !am.isWiredHeadsetOn && !am.isBluetoothScoOn
             }
         } catch (_: Exception) {}
     }

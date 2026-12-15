@@ -54,3 +54,12 @@ button{font:inherit;border:0;border-radius:18px;cursor:pointer;color:#fff}
 .small{font-size:16px;color:var(--muted)}
 .small a{color:#8fb8ff}
 .diag{font-size:13px;color:#7d8794;line-height:1.35;margin:4px 0 8px}
+/* v3.1 */
+.appbtn{display:block;width:100%;max-width:520px;padding:20px;border-radius:18px;background:var(--accent);color:#fff;
+  font-size:24px;font-weight:700;text-align:center;text-decoration:none}
+#localVideo.back{transform:none}
+.native #localVideo{transform:none}   /* en la app, sin efecto espejo (evita fallas de dibujo en algunos teléfonos) */
+.bar button{min-width:0}
+.bar.many{gap:8px}
+.bar.many button{flex:1;font-size:17px;padding:14px 6px}
+.bar.many .hang{margin-left:0}

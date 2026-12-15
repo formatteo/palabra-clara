@@ -207,6 +207,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun startAsr(lang: String) { main.post { audio.startAsr(lang) } }
         @JavascriptInterface fun stopAsr() { main.post { audio.stopAsr() } }
         @JavascriptInterface fun setMuted(m: Boolean) { audio.muted = m }
+        @JavascriptInterface fun setSpeaker(on: Boolean) { main.post { audio.setSpeaker(on) } }
         @JavascriptInterface fun share(text: String) {
             main.post {
                 val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text.take(500)) }
