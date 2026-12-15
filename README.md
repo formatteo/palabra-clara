@@ -47,3 +47,10 @@ Respaldos: ramas `respaldo-v1.5` y `respaldo-v2.0`.
 - Botón «Probar sonido» (dos tonos: elemento de audio y Web Audio) y botón «Salida» con tres modos: normal, Web Audio y multimedia.
 - Quien lee ve «Su micrófono: enviando sonido / en silencio».
 - Respaldo de la versión anterior: rama `respaldo-v3.1`.
+
+## v3.3
+
+- En la app, la voz de la otra persona se reproduce por defecto con la salida «multimedia» (la única que funcionó en la prueba real).
+- El indicador «audio recibido» usa las estadísticas de la conexión (el medidor anterior marcaba «sin señal» aunque el audio llegaba).
+- Se quitó el botón «Altavoz»; «Salida» permite volver al modo llamada si fuera necesario.
+- Respaldo de la versión anterior: rama `respaldo-v3.2`.

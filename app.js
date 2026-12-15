@@ -161,40 +161,44 @@
 
   // ---------- Pruebas de sonido: nivel del audio recibido, tono de prueba y modos de salida ----------
   let outCtx = null, remoteMeter = null, remoteLevel = 0, levelTimer = null, audioInfo = '';
-  let soundMode = 0, webAudioSrc = null;
-  const SOUND_MODES = ['normal', 'Web Audio', 'multimedia'];
+  // Prueba real (v3.2): en la app, el audio recibido solo se escuchó con la salida «multimedia»
+  const SOUND_MODES = ['llamada', 'multimedia'];
+  const DEFAULT_SOUND = NATIVE ? 1 : 0;
+  let soundMode = DEFAULT_SOUND, webAudioSrc = null;
   function ensureOutCtx(){
     try { if (!outCtx) outCtx = new (window.AudioContext || window.webkitAudioContext)(); if (outCtx.state === 'suspended') outCtx.resume(); } catch {}
     return outCtx;
   }
   function rms(an){ const a = new Float32Array(an.fftSize); an.getFloatTimeDomainData(a); let x = 0; for (let i = 0; i < a.length; i++) x += a[i] * a[i]; return Math.sqrt(x / a.length); }
   function renderAnyDiag(){ if (role === 'host') { if (NATIVE) renderNativeDiag(); else renderDiag(); } }
-  function startRemoteMeter(stream){
-    try {
-      const ctx = ensureOutCtx(); if (!ctx) return;
-      remoteMeter = ctx.createAnalyser(); remoteMeter.fftSize = 1024;
-      ctx.createMediaStreamSource(stream).connect(remoteMeter);
-    } catch {}
+  // Nivel del audio recibido según las estadísticas de la conexión (fiable dentro de la app)
+  function startRemoteMeter(){
     clearInterval(levelTimer); remoteLevel = 0;
-    levelTimer = setInterval(() => {
-      const st = $('remoteVideo').srcObject, at = st && st.getAudioTracks()[0];
-      if (remoteMeter) remoteLevel = Math.max(rms(remoteMeter), remoteLevel * 0.6);
-      audioInfo = 'audio recibido ' + (!at ? 'sin pista' : at.readyState !== 'live' ? 'terminado' :
-        (remoteLevel > 0.01 ? 'sí (' + remoteLevel.toFixed(3) + ')' : 'sin señal')) + ' · salida ' + SOUND_MODES[soundMode];
+    let prev = null;
+    levelTimer = setInterval(async () => {
+      const pc = call && call.peerConnection; if (!pc) return;
+      let r = null;
+      try { const stats = await pc.getStats(); stats.forEach(x => { if (x.type === 'inbound-rtp' && (x.kind === 'audio' || x.mediaType === 'audio')) r = x; }); } catch {}
+      if (!r) { audioInfo = 'audio recibido: sin datos · salida ' + SOUND_MODES[soundMode]; renderAnyDiag(); return; }
+      let lvl = typeof r.audioLevel === 'number' ? r.audioLevel : null;
+      if (lvl === null && prev && typeof r.totalAudioEnergy === 'number') {
+        const de = r.totalAudioEnergy - prev.e, dd = r.totalSamplesDuration - prev.d;
+        if (dd > 0) lvl = Math.sqrt(Math.max(0, de) / dd);
+      }
+      const flowing = prev ? (r.bytesReceived || 0) > prev.b : true;
+      prev = { e: r.totalAudioEnergy || 0, d: r.totalSamplesDuration || 0, b: r.bytesReceived || 0 };
+      remoteLevel = Math.max(lvl || 0, remoteLevel * 0.6);
+      audioInfo = 'audio recibido ' + (!flowing ? 'no llega' : remoteLevel > 0.01 ? 'sí (' + remoteLevel.toFixed(2) + ')' : 'en silencio') +
+        ' · salida ' + SOUND_MODES[soundMode];
       renderAnyDiag();
-    }, 500);
+    }, 1000);
   }
   function applySoundMode(){
-    const v = $('remoteVideo'), st = v.srcObject;
-    if (webAudioSrc) { try { webAudioSrc.disconnect(); } catch {} webAudioSrc = null; }
-    if (NATIVE && typeof window.PalabraNative.setAudioMode === 'function') { try { window.PalabraNative.setAudioMode(soundMode === 2 ? 'media' : 'call'); } catch {} }
-    if (soundMode === 1 && st) {
-      v.muted = true;
-      try { const ctx = ensureOutCtx(); webAudioSrc = ctx.createMediaStreamSource(st); webAudioSrc.connect(ctx.destination); } catch {}
-    } else {
-      v.muted = false;
-      try { v.play(); } catch {}
-    }
+    const v = $('remoteVideo');
+    if (NATIVE && typeof window.PalabraNative.setAudioMode === 'function') { try { window.PalabraNative.setAudioMode(soundMode === 1 ? 'media' : 'call'); } catch {} }
+    if (NATIVE && soundMode === 0) setSpeaker(true);
+    v.muted = false;
+    try { v.play(); } catch {}
   }
   // Tono de prueba: primero por un elemento de audio (mismo camino que la voz) y luego por Web Audio
   function wavTone(freq, secs){
@@ -216,20 +220,23 @@
   function addSoundTools(){
     const box = document.createElement('div'); box.className = 'tools';
     const t = document.createElement('button'); t.textContent = 'Probar sonido'; t.id = 'btnTone'; t.onclick = testTone;
-    const m = document.createElement('button'); m.id = 'btnMode'; m.textContent = 'Salida: ' + SOUND_MODES[soundMode];
-    m.onclick = () => { soundMode = (soundMode + 1) % SOUND_MODES.length; m.textContent = 'Salida: ' + SOUND_MODES[soundMode]; applySoundMode(); };
-    box.append(t, m);
+    box.append(t);
+    if (NATIVE) {                                               // la salida solo se puede cambiar en la app
+      const m = document.createElement('button'); m.id = 'btnMode'; m.textContent = 'Salida: ' + SOUND_MODES[soundMode];
+      m.onclick = () => { soundMode = (soundMode + 1) % SOUND_MODES.length; m.textContent = 'Salida: ' + SOUND_MODES[soundMode]; applySoundMode(); };
+      box.append(m);
+    }
     $('diag').after(box);
   }
 
   function attachRemote(stream){
-    if (NATIVE) setSpeaker(speakerOn);                          // asegurar que el sonido salga por el altavoz
     const v = $('remoteVideo');
     if (v.srcObject === stream) return;           // PeerJS puede entregar el mismo stream dos veces
     v.srcObject = stream;
     const p = v.play();
     if (p && p.catch) p.catch(err => { if (err && err.name === 'NotAllowedError') $('tapAudio').style.display = 'block'; });
-    if (role === 'host') { startRemoteMeter(stream); if (soundMode) applySoundMode(); }
+    if (role === 'host') { startRemoteMeter(); if (NATIVE) applySoundMode(); }
+    else if (NATIVE) setSpeaker(true);
   }
   $('tapAudio').onclick = () => { $('remoteVideo').play().catch(()=>{}); $('tapAudio').style.display = 'none'; };
 
@@ -248,9 +255,7 @@
     if (NATIVE && role === 'host') stopNativeAudio();
     clearInterval(camTimer); camInfo = ''; camFacing = 'user'; $('localVideo').classList.remove('back');
     clearInterval(levelTimer); clearInterval(micTimer); audioInfo = ''; remoteMeter = null;
-    if (webAudioSrc) { try { webAudioSrc.disconnect(); } catch {} webAudioSrc = null; }
-    if (soundMode === 2 && NATIVE) { try { window.PalabraNative.setAudioMode('call'); } catch {} }
-    soundMode = 0; $('remoteVideo').muted = false;
+    soundMode = DEFAULT_SOUND; $('remoteVideo').muted = false;
     try { conn && conn.close(); } catch {}
     try { call && call.close(); } catch {}
     try { peer && peer.destroy(); } catch {}                  // la sala queda inutilizable: un solo uso
@@ -412,10 +417,8 @@
     const cam = document.createElement('button'); cam.textContent = 'Cámara'; cam.setAttribute('aria-label', 'Cambiar cámara'); cam.onclick = switchCamera;
     startCamWatch();
     if (NATIVE) {
-      const spk = document.createElement('button'); spk.id = 'btnSpk'; spk.textContent = 'Altavoz';
-      spk.onclick = () => { setSpeaker(!speakerOn); spk.textContent = speakerOn ? 'Altavoz' : 'Auricular'; };
       $('bar').classList.add('many');
-      $('bar').append(mute, cam, spk, hang);                  // en la app nativa no hace falta «Solo texto»
+      $('bar').append(mute, cam, hang);                  // en la app nativa no hace falta «Solo texto»
       show('call');
       keepAwake();
       updateHint();
