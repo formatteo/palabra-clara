@@ -24,11 +24,15 @@ import android.util.Base64
 import org.json.JSONObject
 import java.io.IOException
 import java.io.OutputStream
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
 
 /**
- * Capta el micrófono UNA sola vez (16 kHz, mono, PCM 16 bits) y entrega el mismo audio a:
+ * Reconocimiento de voz de Google alimentado con audio propio (Android 13 o superior).
+ * Desde la versión 4.0 el audio llega desde la llamada nativa (NativeRtc), ya sin eco.
+ * Se conserva la captura anterior (AudioRecord) por si la llamada nativa no está disponible.
+ *
+ * Captura anterior: capta el micrófono UNA sola vez (16 kHz, mono, PCM 16 bits) y entrega el mismo audio a:
  *  1) la página (llamada WebRTC), mediante mensajes {"t":"pcm","d":base64};
  *  2) el reconocimiento de voz de Google, mediante EXTRA_AUDIO_SOURCE (Android 13 o superior).
  * Así el reconocimiento no compite con la llamada por el micrófono.
@@ -47,7 +51,12 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     @Volatile private var running = false
     private var captureThread: Thread? = null
     private var writerThread: Thread? = null
-    private val queue = ArrayBlockingQueue<ByteArray>(150)
+    @Volatile private var writerOn = false
+    // Audio pendiente para el reconocimiento (hasta ~3 s). Se conserva mientras el reconocimiento
+    // se reinicia, para no perder las palabras dichas en ese intervalo.
+    private val queue = LinkedBlockingDeque<ByteArray>(150)
+    @Volatile private var asrOn = false
+    private var lastPartial = ""
 
     // --- Reconocimiento ---
     private var recognizer: SpeechRecognizer? = null
@@ -89,7 +98,7 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         running = true
         rec.startRecording()
         captureThread = Thread({ captureLoop(rec) }, "palabra-mic").also { it.start() }
-        writerThread = Thread({ writerLoop() }, "palabra-asr").also { it.start() }
+        ensureWriter()
         return true
     }
 
@@ -98,13 +107,38 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         running = false
         try { record?.stop() } catch (_: Exception) {}
         try { captureThread?.join(500) } catch (_: InterruptedException) {}
-        try { writerThread?.join(500) } catch (_: InterruptedException) {}
         record?.release(); record = null
         aec?.release(); aec = null
         ns?.release(); ns = null
         queue.clear()
         routeOutput(false)
         try { am.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
+    }
+
+    /** Llamada nativa: modo «llamada» del teléfono (activa la cancelación de eco) y parlante. */
+    fun beginCallAudio() {
+        try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (_: Exception) {}
+        routeOutput(true)
+    }
+
+    fun endCallAudio() {
+        routeOutput(false)
+        try { am.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
+    }
+
+    /** true si el reconocimiento espera audio (para no convertir audio que no se usará). */
+    fun wantsAudio(): Boolean = asrOn && !muted
+
+    /** Audio de 16 kHz mono PCM 16 bits para el reconocimiento. Si la cola se llena, se descarta lo más antiguo. */
+    fun feedAsr(b: ByteArray) {
+        if (!asrOn || muted) return
+        if (!queue.offerLast(b)) { queue.pollFirst(); queue.offerLast(b) }
+    }
+
+    private fun ensureWriter() {
+        if (writerOn) return
+        writerOn = true
+        writerThread = Thread({ writerLoop() }, "palabra-asr").also { it.start() }
     }
 
     /** Prueba de salida: "media" = modo normal de Android (multimedia); "call" = modo llamada. */
@@ -167,18 +201,23 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
             val len = n * 2
             val out = if (muted) silence else bytes
             emit("{\"t\":\"pcm\",\"d\":\"" + Base64.encodeToString(out, 0, len, Base64.NO_WRAP) + "\"}")
-            if (!muted && pipeOut != null) queue.offer(bytes.copyOf(len))
+            feedAsr(bytes.copyOf(len))
         }
     }
 
     private fun writerLoop() {
-        while (running) {
-            val b = try { queue.poll(200, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { null } ?: continue
-            val out = pipeOut ?: continue
+        while (writerOn) {
+            val out = pipeOut
+            if (out == null) {                                  // reconocimiento reiniciándose: el audio espera en la cola
+                try { Thread.sleep(20) } catch (_: InterruptedException) {}
+                continue
+            }
+            val b = try { queue.pollFirst(200, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { null } ?: continue
             try {
                 out.write(b)
             } catch (_: IOException) {
                 if (pipeOut === out) pipeOut = null
+                queue.offerFirst(b)                             // se entrega a la siguiente sesión
             }
         }
     }
@@ -188,23 +227,31 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     fun startAsr(language: String) {
         lang = language.ifBlank { "es-CL" }
         wantAsr = true
+        asrOn = true
+        ensureWriter()
         if (Build.VERSION.SDK_INT < 33) emitState("unsupported", null)
         if (!sessionActive) startSession()
     }
 
     fun stopAsr() {
         wantAsr = false
+        asrOn = false
+        lastPartial = ""
         main.removeCallbacks(restart)
         try { recognizer?.cancel() } catch (_: Exception) {}
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = null
         sessionActive = false
         closePipe()
+        queue.clear()
     }
 
     fun release() {
         stopAsr()
         stopMic()
+        writerOn = false
+        try { writerThread?.join(500) } catch (_: InterruptedException) {}
+        writerThread = null
     }
 
     private fun createRecognizer(): SpeechRecognizer? {
@@ -267,7 +314,6 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         try { o?.close() } catch (_: IOException) {}
         try { pipeRead?.close() } catch (_: IOException) {}
         pipeRead = null
-        queue.clear()
     }
 
     private fun scheduleRestart(delay: Long) {
@@ -290,6 +336,7 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onError(error: Int) {
+            flushPartial()
             endSession()
             emitState("error", errorName(error))
             errorsInRow++
@@ -318,6 +365,7 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         override fun onSegmentResults(segmentResults: Bundle) { emitText("final", segmentResults) }
 
         override fun onEndOfSegmentedSession() {
+            flushPartial()
             endSession()
             scheduleRestart(100)
         }
@@ -326,9 +374,17 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     private fun emitText(kind: String, b: Bundle?) {
         val list = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
         val text = list.firstOrNull()?.trim().orEmpty()
+        if (kind == "final") lastPartial = "" else if (text.isNotEmpty()) lastPartial = text
         if (text.isEmpty()) return
         errorsInRow = 0
         emit(JSONObject().put("t", "asr").put("kind", kind).put("text", text).toString())
+    }
+
+    /** La sesión terminó sin texto final: lo último reconocido se entrega como final para no perderlo. */
+    private fun flushPartial() {
+        val t = lastPartial
+        lastPartial = ""
+        if (t.isNotEmpty()) emit(JSONObject().put("t", "asr").put("kind", "final").put("text", t).put("flush", true).toString())
     }
 
     private fun emitState(s: String, err: String?) {

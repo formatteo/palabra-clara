@@ -43,6 +43,8 @@ class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var web: WebView
     private lateinit var audio: NativeAudio
+    private lateinit var videoLayer: FrameLayout
+    private var rtc: NativeRtc? = null
     private var port: WebMessagePortCompat? = null
     private var pendingRequest: PermissionRequest? = null
 
@@ -63,6 +65,9 @@ class MainActivity : Activity() {
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
         root.addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Capa de videos de la llamada nativa, sobre la página (no recibe toques)
+        videoLayer = FrameLayout(this)
+        root.addView(videoLayer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(root)
         applyInsets(root)
 
@@ -117,6 +122,7 @@ class MainActivity : Activity() {
         setIntent(intent)
         val sala = salaFrom(intent)
         if (sala != null) {
+            rtc?.stop()
             audio.release()
             web.loadUrl(urlFor(intent))
         }
@@ -210,14 +216,30 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         CallService.stop(this)
+        rtc?.release()
+        rtc = null
         audio.release()
         port?.close()
         web.destroy()
         super.onDestroy()
     }
 
+    @Synchronized private fun rtcEngine(): NativeRtc =
+        rtc ?: NativeRtc(this, videoLayer, audio) { json -> sendToPage(json) }.also { rtc = it }
+
     /** Funciones que la página puede llamar (window.PalabraNative). */
     inner class Bridge {
+        // Llamada nativa con cancelación de eco (versión 4.0)
+        @JavascriptInterface fun rtcAvailable(): Boolean = rtcEngine().available()
+        @JavascriptInterface fun rtcStart(): Boolean = rtcEngine().start()
+        @JavascriptInterface fun rtcOffer(sdp: String): Int = if (sdp.length > 60000) -1 else rtcEngine().offer(sdp)
+        @JavascriptInterface fun rtcCandidate(json: String) { if (json.length < 4000) rtc?.candidate(json) }
+        @JavascriptInterface fun rtcClose() { rtc?.close() }
+        @JavascriptInterface fun rtcStop() { rtc?.stop() }
+        @JavascriptInterface fun rtcMute(m: Boolean) { rtc?.setMuted(m) }
+        @JavascriptInterface fun rtcSwitchCamera() { rtc?.switchCamera() }
+        @JavascriptInterface fun rtcLayout(json: String) { if (json.length < 2000) rtc?.layout(json) }
+
         @JavascriptInterface fun startMic(): Boolean = audio.startMic()
         @JavascriptInterface fun stopMic() { audio.stopMic() }
         @JavascriptInterface fun startAsr(lang: String) { main.post { audio.startAsr(lang) } }

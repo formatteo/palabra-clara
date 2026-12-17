@@ -12,7 +12,9 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "3.5"
+        versionName = "4.0"
+        // Solo teléfonos Android actuales (ARM): reduce el tamaño del APK
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
@@ -33,4 +35,6 @@ android {
 
 dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
+    // WebRTC precompilado para Android (Apache 2.0): llamada nativa con cancelación de eco
+    implementation("io.getstream:stream-webrtc-android:1.3.9")
 }

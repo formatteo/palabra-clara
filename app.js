@@ -1,4 +1,4 @@
-/* Palabra Clara v2.0 - videollamada con subtítulos */
+/* Palabra Clara v4.0 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,8 +6,9 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '3.5';
-  const MAX_LINES = 6;                     // frases visibles en pantalla de quien lee
+  const APP_VERSION = '4.0';
+  const MAX_LINES = 6;                     // frases visibles en la pantalla de quien habla
+  const MAX_HISTORY = 300;                 // frases que conserva la pantalla de quien lee (puede volver atrás)
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
   const MAX_PIN_FAILS = 5;                 // intentos fallidos antes de cambiar la sala
   const AUTH_TIMEOUT_MS = 10000;           // tiempo para enviar la clave tras conectar
@@ -22,7 +23,7 @@
 
   // ---------- Utilidades ----------
   const $ = id => document.getElementById(id);
-  const show = id => { document.querySelectorAll('.screen').forEach(s => s.classList.remove('on')); $(id).classList.add('on'); };
+  const show = id => { document.querySelectorAll('.screen').forEach(s => s.classList.remove('on')); $(id).classList.add('on'); onShow(); };
   const store = {
     get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
     set(k, v){ try { localStorage.setItem(k, v); } catch {} }
@@ -77,7 +78,9 @@
   const PUBLIC_URL = 'https://formatteo.github.io/palabra-clara/';
   const ANDROID_PACKAGE = 'cl.palabraclara.app';
   let nativePort = null, nativeCtx = null, nativeNode = null, nativeEngine = '';
-  const nativeHandlers = { asr: null, state: null };
+  const nativeHandlers = { asr: null, state: null, rtc: null };
+  // v4.0: llamada nativa (audio y video de Android, con cancelación de eco). true mientras está en uso.
+  let nrtc = false, nativeAec = null;
   if (NATIVE) {
     document.documentElement.classList.add('native');
     window.addEventListener('message', e => {
@@ -93,6 +96,7 @@
       nativeNode.port.postMessage(f, [f.buffer]);
     } else if (m.t === 'asr' && nativeHandlers.asr) nativeHandlers.asr(m);
     else if (m.t === 'state' && nativeHandlers.state) nativeHandlers.state(m);
+    else if (m.t === 'rtc') onNativeRtc(m);
     else if (m.t === 'life') {
       clog('App Android: ' + (m.s === 'pause' ? 'en segundo plano' : m.s === 'resume' ? 'de vuelta en pantalla' : String(m.s)));
       if (m.s === 'resume') reconnectNow('app de vuelta en pantalla');
@@ -114,8 +118,39 @@
     nativeCtx = null; nativeNode = null;
   }
 
+  function rtcAvailable(){
+    if (typeof window.PalabraNative.rtcAvailable !== 'function') return false;
+    try { const r = window.PalabraNative.rtcAvailable(); return r === true || r === 'true'; } catch { return false; }
+  }
+  // Eventos de la llamada nativa
+  function onNativeRtc(m){
+    if (m.k === 'ready') { nativeAec = !!m.aec; clog('Llamada nativa lista · cancelación de eco del teléfono: ' + (m.aec ? 'sí' : 'no (se usa la de WebRTC)') + ' · supresión de ruido: ' + (m.ns ? 'sí' : 'no')); renderAnyDiag(); return; }
+    if (m.k === 'cam') { camInfo = String(m.s || '').slice(0, 60); renderAnyDiag(); return; }
+    if (m.k === 'err') { clog('Llamada nativa: ' + String(m.s || '?').slice(0, 120)); return; }
+    if (nativeHandlers.rtc) nativeHandlers.rtc(m);
+  }
+  // Posición de los videos nativos: la app los dibuja sobre los recuadros de la página
+  function nativeLayout(){
+    if (!nrtc) return;
+    const on = role === 'host' && $('call').classList.contains('on');
+    const box = el => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
+    try { window.PalabraNative.rtcLayout(JSON.stringify({ show: on, vw: window.innerWidth, r: box($('videos')), l: box($('localVideo')) })); } catch {}
+  }
+  function onShow(){ if (nrtc) requestAnimationFrame(nativeLayout); }
+  window.addEventListener('resize', () => { if (nrtc) requestAnimationFrame(nativeLayout); });
+
   async function getMedia(){
+    if (NATIVE && role === 'host' && rtcAvailable()) {
+      // v4.0: cámara y micrófono los maneja la llamada nativa (la página no los abre)
+      const ok = window.PalabraNative.rtcStart();
+      if (ok !== true && ok !== 'true') { const e = new Error('mic'); e.name = 'NotAllowedError'; throw e; }
+      nrtc = true;
+      document.documentElement.classList.add('nrtc');
+      clog('Llamada nativa con cancelación de eco: activada');
+      return new MediaStream();
+    }
     if (NATIVE && role === 'host') {
+      clog('Llamada nativa no disponible en este teléfono → se usa el modo anterior');
       const v = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
       const started = window.PalabraNative.startMic();
       if (started !== true && started !== 'true') { v.getTracks().forEach(t => t.stop()); const e = new Error('mic'); e.name = 'NotAllowedError'; throw e; }
@@ -186,6 +221,7 @@
     }, 3000);
   }
   async function switchCamera(){
+    if (nrtc) { try { window.PalabraNative.rtcSwitchCamera(); } catch {} return; }
     if (camBusy) return;
     camBusy = true;
     camFacing = camFacing === 'user' ? 'environment' : 'user';
@@ -216,7 +252,7 @@
     clearInterval(levelTimer); remoteLevel = 0;
     let prev = null;
     levelTimer = setInterval(async () => {
-      const pc = call && call.peerConnection; if (!pc) return;
+      const pc = call && call.peerConnection; if (!pc) return;   // en la llamada nativa el nivel llega por onNativeRtc
       let r = null;
       try { const stats = await pc.getStats(); stats.forEach(x => { if (x.type === 'inbound-rtp' && (x.kind === 'audio' || x.mediaType === 'audio')) r = x; }); } catch {}
       if (!r) { audioInfo = 'audio recibido: sin datos · salida ' + SOUND_MODES[soundMode]; renderAnyDiag(); return; }
@@ -259,6 +295,11 @@
   }
   function addSoundTools(){
     const box = document.createElement('div'); box.className = 'tools';
+    if (nrtc) {                                                 // llamada nativa: siempre modo llamada (con cancelación de eco)
+      const sp = document.createElement('button'); sp.id = 'btnSpk'; sp.textContent = 'Salida: ' + (speakerOn ? 'altavoz' : 'auricular');
+      sp.onclick = () => { setSpeaker(!speakerOn); sp.textContent = 'Salida: ' + (speakerOn ? 'altavoz' : 'auricular'); };
+      box.append(sp); $('diag').after(box); return;
+    }
     const t = document.createElement('button'); t.textContent = 'Probar sonido'; t.id = 'btnTone'; t.onclick = testTone;
     box.append(t);
     if (NATIVE) {                                               // la salida solo se puede cambiar en la app
@@ -284,6 +325,90 @@
   function safeSend(c, msg){ try { if (c && c.open) c.send(msg); } catch {} }
   function closeLater(c){ setTimeout(() => { try { c.close(); } catch {} }, 400); }
 
+  // =========================================================
+  //  LLAMADA (audio y video) — v4.0
+  //  La negociación viaja por el canal de datos, que solo existe después de validar la clave.
+  //  Quien lee (navegador) ofrece; quien habla responde, con WebRTC del navegador o con la
+  //  llamada nativa de la app (cancelación de eco del teléfono, como WhatsApp).
+  // =========================================================
+  const MAX_SDP = 60000;
+  function cleanCand(c){
+    if (!c || typeof c.candidate !== 'string' || c.candidate.length > 1000) return null;
+    return { candidate: c.candidate, sdpMid: typeof c.sdpMid === 'string' ? c.sdpMid.slice(0, 32) : null,
+      sdpMLineIndex: Number.isInteger(c.sdpMLineIndex) ? c.sdpMLineIndex : 0 };
+  }
+  function cleanSdp(d){
+    if (!d || (d.type !== 'offer' && d.type !== 'answer') || typeof d.sdp !== 'string' || d.sdp.length > MAX_SDP) return null;
+    return { type: d.type, sdp: d.sdp };
+  }
+  // Llamada con el WebRTC de la página (quien lee siempre; quien habla si usa el navegador)
+  function webLink(c, offerer, onRemote, onState){
+    const pc = new RTCPeerConnection(PEER_OPTS.config);
+    const link = { peerConnection: pc, closed: false,
+      close(){ if (link.closed) return; link.closed = true; try { pc.close(); } catch {} } };
+    let remoteSet = false; const pending = [];
+    if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+    pc.onicecandidate = e => { const x = e.candidate && cleanCand(e.candidate.toJSON()); if (x && !link.closed) safeSend(c, { t: 'sig', c: x }); };
+    pc.ontrack = e => { if (!link.closed) onRemote(e.streams[0] || new MediaStream([e.track])); };
+    pc.addEventListener('iceconnectionstatechange', () => clog('Llamada · ICE: ' + pc.iceConnectionState));
+    pc.addEventListener('connectionstatechange', () => { clog('Llamada · conexión: ' + pc.connectionState); if (!link.closed) onState(pc.connectionState); });
+    link.onSignal = async m => {
+      if (link.closed) return;
+      try {
+        const d = cleanSdp(m.sdp), x = cleanCand(m.c);
+        if (d && (d.type === 'answer') === offerer) {
+          await pc.setRemoteDescription(d); remoteSet = true;
+          for (const q of pending.splice(0)) { try { await pc.addIceCandidate(q); } catch {} }
+          if (d.type === 'offer') {
+            await pc.setLocalDescription(await pc.createAnswer());
+            clog('Llamada: respuesta enviada');
+            safeSend(c, { t: 'sig', sdp: { type: 'answer', sdp: pc.localDescription.sdp } });
+          } else clog('Llamada: respuesta recibida');
+        } else if (x) {
+          if (remoteSet) await pc.addIceCandidate(x); else pending.push(x);
+        }
+      } catch (e) { clog('Llamada: error de negociación ' + (e && (e.name || e.message) || e)); }
+    };
+    if (offerer) (async () => {
+      try {
+        await pc.setLocalDescription(await pc.createOffer());
+        clog('Llamada: oferta enviada');
+        safeSend(c, { t: 'sig', sdp: { type: 'offer', sdp: pc.localDescription.sdp } });
+      } catch (e) { clog('Llamada: error al ofrecer ' + (e && (e.name || e.message) || e)); }
+    })();
+    return link;
+  }
+  // Llamada nativa de la app (solo quien habla)
+  function nativeLink(c, onRemote, onState){
+    const link = { native: true, closed: false, id: -1,
+      close(){ if (link.closed) return; link.closed = true; if (nativeHandlers.rtc === handler) nativeHandlers.rtc = null; try { window.PalabraNative.rtcClose(); } catch {} } };
+    let prevBytes = -1, level = 0, gotTrack = false;
+    const handler = m => {
+      if (link.closed || m.id !== link.id) return;
+      if (m.k === 'answer' && typeof m.sdp === 'string') { clog('Llamada nativa: respuesta enviada'); safeSend(c, { t: 'sig', sdp: { type: 'answer', sdp: m.sdp } }); }
+      else if (m.k === 'cand') { const x = cleanCand(m.c); if (x) safeSend(c, { t: 'sig', c: x }); }
+      else if (m.k === 'ice') clog('Llamada nativa · ICE: ' + m.s);
+      else if (m.k === 'conn') { clog('Llamada nativa · conexión: ' + m.s); onState(m.s); }
+      else if (m.k === 'track') { if (!gotTrack) { gotTrack = true; clog('Llamada nativa: video y audio recibidos'); onRemote(); } }
+      else if (m.k === 'stats') {
+        const flowing = prevBytes < 0 || m.bytes > prevBytes; prevBytes = m.bytes;
+        level = Math.max(m.lvl > 0 ? m.lvl : 0, level * 0.6);
+        audioInfo = 'audio recibido ' + (m.bytes < 0 ? 'sin datos' : !flowing ? 'no llega' : level > 0.01 ? 'sí (' + level.toFixed(2) + ')' : 'en silencio');
+        renderAnyDiag();
+      }
+    };
+    nativeHandlers.rtc = handler;
+    link.onSignal = m => {
+      if (link.closed) return;
+      const d = cleanSdp(m.sdp), x = cleanCand(m.c);
+      try {
+        if (d && d.type === 'offer') { link.id = Number(window.PalabraNative.rtcOffer(d.sdp)); clog('Llamada nativa: oferta recibida'); }
+        else if (x) window.PalabraNative.rtcCandidate(JSON.stringify(x));
+      } catch (e) { clog('Llamada nativa: error ' + (e && e.message || e)); }
+    };
+    return link;
+  }
+
   let hanging = false;
   function hangUp(){
     if (hanging || (!role && !peer)) return;                  // ya se está colgando o ya se colgó
@@ -294,6 +419,12 @@
     clog('Colgar (' + (role || 'sin rol') + ')');
     stopRecognition();
     if (NATIVE && role === 'host') stopNativeAudio();
+    if (nrtc) {
+      nrtc = false; nativeHandlers.rtc = null;
+      try { window.PalabraNative.rtcLayout(JSON.stringify({ show: false })); } catch {}
+      try { window.PalabraNative.rtcStop(); } catch {}
+      document.documentElement.classList.remove('nrtc');
+    }
     clearInterval(camTimer); camInfo = ''; camFacing = 'user'; $('localVideo').classList.remove('back');
     clearInterval(levelTimer); clearInterval(micTimer); audioInfo = ''; remoteMeter = null;
     soundMode = DEFAULT_SOUND; $('remoteVideo').muted = false;
@@ -313,7 +444,9 @@
     clearInterval(meterTimer); if (meterSrc) { try { meterSrc.disconnect(); } catch {} meterSrc = null; }
     const wasGuest = role === 'guest';
     role = null;
-    $('captions').innerHTML = '';
+    $('captions').innerHTML = ''; sentFinals = 0; nativeMuted = false; diag.flushed = 0;
+    if ($('pill').parentNode !== $('videos')) $('videos').insertBefore($('pill'), $('tapAudio'));
+    $('toLast').style.display = 'none';
     if (wasGuest) { show('join'); $('joinStatus').textContent = 'Llamada terminada.'; }
     else { history.replaceState(null, '', location.pathname); show('home'); }
   }
@@ -348,7 +481,7 @@
   // =========================================================
   //  QUIEN HABLA (anfitrión): crea sala con clave, transcribe y envía texto
   // =========================================================
-  let rec = null, wantRec = false, lastFinal = '';
+  let rec = null, wantRec = false, lastFinal = '', nativeMuted = false;
   let roomPin = null, authorizedPeer = null, pinFails = 0;
 
   async function startHost(){
@@ -461,8 +594,9 @@
         timer = setTimeout(() => { if (!authed) { clog('Plazo de clave agotado (' + (AUTH_TIMEOUT_MS / 1000) + ' s desde que se abrió el canal) → se cierra la conexión de …' + shortId(c.peer)); try { c.close(); } catch {} } }, AUTH_TIMEOUT_MS);
       });
       c.on('data', msg => {
-        if (authed) {                                         // después de entrar, solo se espera «bye»
+        if (authed) {                                         // después de entrar: «bye» o negociación de la llamada
           if (msg && msg.t === 'bye' && conn === c) { byeReceived = true; clog('La otra persona colgó'); hangUp(); }
+          else if (msg && msg.t === 'sig' && conn === c) hostSignal(c, msg);
           return;
         }
         if (msg && msg.t === 'auth') clog('Clave recibida: ' + (msg.pin === roomPin ? 'correcta' : 'incorrecta'));
@@ -483,24 +617,8 @@
       });
     });
 
-    p.on('call', incoming => {
-      if (!authorizedPeer || incoming.peer !== authorizedPeer || call) {
-        clog('Llamada de …' + shortId(incoming.peer) + ' rechazada (' + (!authorizedPeer ? 'sin clave validada' : incoming.peer !== authorizedPeer ? 'otra persona' : 'ya hay llamada') + ')');
-        try { incoming.close(); } catch {} return;
-      }
-      clog('Llamada entrante de …' + shortId(incoming.peer) + ' → se contesta');
-      const k = incoming;
-      call = k;
-      watchIce(k, 'Llamada', st => {
-        if (st === 'disconnected' && call === k) setPill('Conexión inestable…', false);
-        if (st === 'connected' && call === k) setPill('Subtítulos conectados', true);
-        if (st === 'failed' && call === k) hostLost('llamada sin conexión');
-      });
-      k.answer(localStream);
-      k.on('stream', s => { clog('Llamada: video y audio recibidos'); enterCallHost(); attachRemote(s); });
-      k.on('close', () => { clog('Llamada cerrada'); if (role === 'host' && call === k) { if (byeReceived) hangUp(); else hostLost('llamada cerrada'); } });
-      k.on('error', e => clog('Llamada: error ' + (e && (e.type || e.message) || e)));
-    });
+    // Desde la v4.0 la llamada se negocia por el canal autenticado; no se aceptan llamadas por el servidor
+    p.on('call', incoming => { clog('Llamada por el servidor de …' + shortId(incoming.peer) + ' rechazada (versión anterior)'); try { incoming.close(); } catch {} });
 
     $('btnShare').onclick = async () => {
       const txt = 'Entra a la videollamada con subtítulos: ' + link;
@@ -512,6 +630,26 @@
       try { await navigator.clipboard.writeText(link); $('btnCopy').textContent = 'Copiado'; }
       catch { $('btnCopy').textContent = 'Copie el enlace manualmente'; }
     };
+  }
+
+  // Negociación de la llamada (solo desde el canal autenticado)
+  function hostSignal(c, msg){
+    const d = cleanSdp(msg.sdp);
+    if (d && d.type === 'offer') {
+      if (call) { clog('Nueva oferta de llamada → se reemplaza la anterior'); const k0 = call; call = null; audioSender = null; try { k0.close(); } catch {} }
+      clog('Llamada: oferta recibida → se contesta' + (nrtc ? ' (llamada nativa)' : ''));
+      const onState = st => {
+        if (call !== k) return;
+        if (st === 'disconnected') setPill('Conexión inestable…', false);
+        if (st === 'connected') setPill('Subtítulos conectados', true);
+        if (st === 'failed') hostLost('llamada sin conexión');
+      };
+      const k = nrtc
+        ? nativeLink(c, () => { if (call === k) { enterCallHost(); requestAnimationFrame(nativeLayout); } }, onState)
+        : webLink(c, false, s => { if (call !== k) return; clog('Llamada: video y audio recibidos'); enterCallHost(); attachRemote(s); }, onState);
+      call = k;
+    }
+    if (call && call.onSignal) call.onSignal(msg);
   }
 
   // Demasiados intentos fallidos: se descarta la sala y se crea otra con enlace y clave nuevos
@@ -537,7 +675,15 @@
     setPill('Activando subtítulos…', false);
     $('bar').innerHTML = '';
     const mute = document.createElement('button'); mute.textContent = 'Silenciar'; mute.id = 'btnMute';
+    nativeMuted = false;
     mute.onclick = () => {
+      if (nrtc) {                                             // llamada nativa: silencia la llamada y el reconocimiento
+        nativeMuted = !nativeMuted;
+        try { window.PalabraNative.rtcMute(nativeMuted); } catch {}
+        mute.textContent = nativeMuted ? 'Activar mic' : 'Silenciar';
+        if (nativeMuted) stopRecognition(); else startRecognition();
+        return;
+      }
       const t = localStream.getAudioTracks()[0];
       if (!t) { if (textOnly) { mute.textContent = wantRec ? 'Activar mic' : 'Silenciar'; if (wantRec) stopRecognition(); else startRecognition(); } return; }
       t.enabled = !t.enabled; mute.textContent = t.enabled ? 'Silenciar' : 'Activar mic';
@@ -546,7 +692,8 @@
     };
     const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
     const cam = document.createElement('button'); cam.textContent = 'Cámara'; cam.setAttribute('aria-label', 'Cambiar cámara'); cam.onclick = switchCamera;
-    startCamWatch();
+    if (!nrtc) startCamWatch();                        // en la llamada nativa la cámara la vigila la app
+    if (nrtc) $('captions').before($('pill'));          // el video nativo cubre el recuadro: el aviso va bajo el video
     if (NATIVE) {
       $('bar').classList.add('many');
       $('bar').append(mute, cam, hang);                  // en la app nativa no hace falta «Solo texto»
@@ -576,7 +723,8 @@
       (textOnly ? ' Modo «Solo texto»: la otra persona lee, pero no escucha su voz.' : ''));
   }
 
-  function send(msg){ safeSend(conn, msg); }
+  let sentFinals = 0;
+  function send(msg){ if (msg.t === 'final' && conn && conn.open) sentFinals++; safeSend(conn, msg); }
 
   function hostShowFinal(text){
     const cap = $('captions'), interim = $('interim');
@@ -684,8 +832,9 @@
   let nativeApi = '';
   function renderNativeDiag(){
     const d = $('diag'); if (!d) return;
-    d.textContent = 'Diagnóstico (app): ' + (nativeEngine || '—') + ' · sesiones ' + diag.starts + ' · voz ' + diag.speech +
-      ' · resultados ' + diag.results + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '') + (camInfo ? ' · ' + camInfo : '') + (audioInfo ? ' · ' + audioInfo : '');
+    d.textContent = 'Diagnóstico (app' + (nrtc ? ', llamada nativa' + (nativeAec === null ? '' : nativeAec ? ', eco: teléfono' : ', eco: WebRTC') : '') + '): ' +
+      (nativeEngine || '—') + ' · sesiones ' + diag.starts + ' · voz ' + diag.speech +
+      ' · resultados ' + diag.results + ' · enviados ' + sentFinals + (diag.flushed ? ' · rescatados ' + diag.flushed : '') + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '') + (camInfo ? ' · ' + camInfo : '') + (audioInfo ? ' · ' + audioInfo : '');
   }
   function startNativeRecognition(){
     wantRec = true;
@@ -696,7 +845,9 @@
       if (!t) return;
       onRecognized();
       if (m.kind === 'final') {
-        if (t !== lastFinal) { lastFinal = t; hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) }); }
+        // v4.0: no se descartan frases repetidas (antes «sí, sí» dicho dos veces se perdía)
+        hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) });
+        if (m.flush) diag.flushed = (diag.flushed || 0) + 1;
         const el = $('interim'); if (el) el.textContent = '';
         send({ t: 'interim', text: '' });
       } else {
@@ -953,16 +1104,13 @@
             authed = true; clearTimeout(guard); guestByeReceived = false;
             step = 'iniciando la llamada';
             clog('Clave aceptada → iniciando llamada');
-            const k = p.call(hostId, localStream);
-            call = k;
-            watchIce(k, 'Llamada', st => {
-              if (st === 'disconnected' && call === k) setPill('Conexión inestable…', false);
-              if (st === 'connected' && call === k) setPill('Subtítulos activos', true);
-              if (st === 'failed' && call === k) guestLost('llamada sin conexión');
+            const k = webLink(c, true, s => { if (call !== k) return; clog('Llamada: video y audio recibidos'); enterCallGuest(); attachRemote(s); }, st => {
+              if (call !== k) return;
+              if (st === 'disconnected') setPill('Conexión inestable…', false);
+              if (st === 'connected') setPill('Subtítulos activos', true);
+              if (st === 'failed') guestLost('llamada sin conexión');
             });
-            k.on('stream', s => { clog('Llamada: video y audio recibidos'); enterCallGuest(); attachRemote(s); });
-            k.on('close', () => { clog('Llamada cerrada'); if (role === 'guest' && call === k) { if (guestByeReceived) hangUp(); else guestLost('llamada cerrada'); } });
-            k.on('error', e => clog('Llamada: error ' + (e && (e.type || e.message) || e)));
+            call = k;
           } else if (msg.t === 'auth-fail') {
             fail('Clave incorrecta. Revísela e intente de nuevo.');
           } else if (msg.t === 'reject') {
@@ -973,6 +1121,7 @@
           return;
         }
         if (msg.t === 'bye') { guestByeReceived = true; clog('La otra persona colgó'); hangUp(); return; }
+        if (msg.t === 'sig') { if (call && call.onSignal) call.onSignal(msg); return; }
         onCaption(msg);
       });
       c.on('open', () => setPill('Subtítulos activos', true));
@@ -1052,19 +1201,24 @@
     const text = msg.text.slice(0, MAX_TEXT);
     const cap = $('captions'), interim = $('interim'); if (!interim) return;
     if (text && $('pill').textContent !== 'Subtítulos activos') setPill('Subtítulos activos', true);
+    const atEnd = nearEnd(cap);                       // si la persona subió a releer, no se la mueve
     if (msg.t === 'final') {
       if (!text) return;
-      cap.querySelectorAll('.line').forEach(l => l.classList.add('old'));
+      cap.querySelectorAll('.line:not(.old)').forEach(l => l.classList.add('old'));
       const d = document.createElement('div'); d.className = 'line'; d.textContent = text;   // siempre texto plano
       cap.insertBefore(d, interim);
       const lines = cap.querySelectorAll('.line');
-      if (lines.length > MAX_LINES) lines[0].remove();
+      if (lines.length > MAX_HISTORY) lines[0].remove();
       interim.textContent = '';
     } else {
       interim.textContent = text;
     }
-    cap.scrollTop = cap.scrollHeight;
+    if (atEnd) cap.scrollTop = cap.scrollHeight;
+    else if (msg.t === 'final') $('toLast').style.display = 'block';
   }
+  function nearEnd(el){ return el.scrollHeight - el.scrollTop - el.clientHeight < 60; }
+  $('toLast').onclick = () => { const cap = $('captions'); cap.scrollTop = cap.scrollHeight; $('toLast').style.display = 'none'; };
+  $('captions').addEventListener('scroll', () => { if (role === 'guest' && nearEnd($('captions'))) $('toLast').style.display = 'none'; });
 
   // ---------- Arranque ----------
   document.querySelectorAll('.logcopy').forEach(b => b.addEventListener('click', async () => {

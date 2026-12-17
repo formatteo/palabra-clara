@@ -46,7 +46,23 @@ jobs:
           cp -r index.html app.js app.css pcm-worklet.js privacidad.html privacidad.css lib android/app/src/main/assets/web/
 
       - name: Compilar
-        run: gradle -p android assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle -p android assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      # Si la compilación falla, el registro queda en la rama «ci-log» para poder revisarlo
+      - name: Guardar registro de compilación (solo si falla)
+        if: failure()
+        run: |
+          tail -c 300000 build.log > /tmp/build.log || echo "sin registro" > /tmp/build.log
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git checkout --orphan ci-log
+          git rm -rf --quiet . || true
+          cp /tmp/build.log build.log
+          git add build.log
+          git commit -m "Registro de compilación ${{ github.run_number }}"
+          git push -f origin ci-log
 
       - name: Preparar APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk PalabraClara.apk

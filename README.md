@@ -70,3 +70,12 @@ Respaldos: ramas `respaldo-v1.5` y `respaldo-v2.0`.
 - Quien contesta reintenta sola durante 60 s al entrar y durante 2 min si se corta la llamada; quien llama vuelve a la espera con el mismo enlace y clave.
 - Al colgar se envía «bye» para distinguir un corte de un cuelgue intencional.
 - Respaldo de la versión anterior: rama `respaldo-v3.4`.
+
+## v4.0 (llamada nativa con cancelación de eco)
+- En la app Android, quien habla usa una llamada nativa (WebRTC de Android, biblioteca `io.getstream:stream-webrtc-android`) en modo «llamada» del teléfono, con cancelación de eco y supresión de ruido. Ambos pueden hablar al mismo tiempo.
+- El reconocimiento de voz recibe el mismo audio del micrófono ya sin eco: solo se transcribe la voz de quien habla.
+- La negociación de la llamada (oferta, respuesta y candidatos) viaja por el canal de datos, que solo existe después de validar la clave. El servidor de señalización ya no recibe llamadas.
+- Quien lee sigue usando Chrome (o la app) sin cambios en su forma de entrar.
+- Transcripción: ya no se descartan frases repetidas; la última frase parcial se entrega si el reconocimiento se corta; el audio se conserva mientras el reconocimiento se reinicia.
+- Quien lee conserva hasta 300 frases y puede subir a releer; el botón «Ir a lo último» vuelve al final.
+- Si la llamada nativa no está disponible en el teléfono, la app usa el modo anterior (v3.5).
