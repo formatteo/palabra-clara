@@ -75,6 +75,8 @@ class MainActivity : Activity() {
             allowContentAccess = false
         }
         web.setBackgroundColor(Color.BLACK)
+        // Mantener la prioridad del proceso de la página aunque la app no esté visible
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         web.addJavascriptInterface(Bridge(), "PalabraNative")
 
         web.webViewClient = object : WebViewClient() {
@@ -101,7 +103,9 @@ class MainActivity : Activity() {
         }
 
         // Pedir cámara y micrófono al abrir
-        val missing = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        val wanted = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
+        val missing = wanted
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), REQ_START)
 
@@ -205,6 +209,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        CallService.stop(this)
         audio.release()
         port?.close()
         web.destroy()
@@ -220,6 +225,8 @@ class MainActivity : Activity() {
         @JavascriptInterface fun setMuted(m: Boolean) { audio.muted = m }
         @JavascriptInterface fun setSpeaker(on: Boolean) { main.post { audio.setSpeaker(on) } }
         @JavascriptInterface fun setAudioMode(mode: String) { main.post { audio.setAudioMode(mode == "media") } }
+        @JavascriptInterface fun startCallService(): Boolean = CallService.start(this@MainActivity)
+        @JavascriptInterface fun stopCallService() { CallService.stop(this@MainActivity) }
         @JavascriptInterface fun share(text: String) {
             main.post {
                 val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text.take(8000)) }

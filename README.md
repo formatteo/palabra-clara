@@ -61,3 +61,12 @@ Respaldos: ramas `respaldo-v1.5` y `respaldo-v2.0`.
 - Registra servidor, desconexiones, reconexiones, cambios de sala, solicitudes, clave, estados ICE, llamada, errores y paso a segundo plano de la app.
 - Solo registra: no cambia la lógica de conexión.
 - Respaldo de la versión anterior: rama `respaldo-v3.3`.
+
+## v3.5 (correcciones basadas en el registro de conexión)
+
+- App Android: servicio en primer plano con notificación fija mientras la sala está abierta o hay llamada (Android no detiene la app en segundo plano).
+- Reconexión al servidor con el MISMO código de sala, con espera creciente (1–10 s) y reconexión inmediata al volver a la app. Ya no se crea una sala nueva ni se destruye la conexión al reconectar.
+- El plazo para recibir la clave cuenta desde que el canal está abierto.
+- Quien contesta reintenta sola durante 60 s al entrar y durante 2 min si se corta la llamada; quien llama vuelve a la espera con el mismo enlace y clave.
+- Al colgar se envía «bye» para distinguir un corte de un cuelgue intencional.
+- Respaldo de la versión anterior: rama `respaldo-v3.4`.
