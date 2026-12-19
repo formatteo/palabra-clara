@@ -1,4 +1,4 @@
-/* Palabra Clara v4.1 - videollamada con subtítulos */
+/* Palabra Clara v4.2 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.1';
+  const APP_VERSION = '4.2';
   const MAX_LINES = 6;                     // frases visibles en la pantalla de quien habla
   const MAX_HISTORY = 300;                 // frases que conserva la pantalla de quien lee (puede volver atrás)
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -726,14 +726,25 @@
   let sentFinals = 0;
   function send(msg){ if (msg.t === 'final' && conn && conn.open) sentFinals++; safeSend(conn, msg); }
 
+  // v4.2: la frase más reciente va ARRIBA y en amarillo; las anteriores bajan en gris.
+  // Solo una línea es amarilla: la que se está diciendo («…») o, si ya terminó, la última confirmada.
+  function markOld(cap){ cap.querySelectorAll('.line:not(.old)').forEach(l => l.classList.add('old')); }
+  function addFinalLine(cap, interim, text, max){
+    markOld(cap);
+    const d = document.createElement('div'); d.className = 'line'; d.textContent = text;   // siempre texto plano
+    interim.after(d);
+    const lines = cap.querySelectorAll('.line');
+    if (lines.length > max) lines[lines.length - 1].remove();
+  }
+  function showInterim(t){
+    const el = $('interim'); if (!el) return;
+    if (t) markOld($('captions'));
+    el.textContent = t;
+  }
   function hostShowFinal(text){
     const cap = $('captions'), interim = $('interim');
-    cap.querySelectorAll('.line:not(.old)').forEach(l => l.classList.add('old'));   // igual que en la pantalla de quien lee
-    const d = document.createElement('div'); d.className = 'line'; d.textContent = text;
-    cap.insertBefore(d, interim);
-    const lines = cap.querySelectorAll('.line');
-    if (lines.length > MAX_LINES) lines[0].remove();
-    cap.scrollTop = cap.scrollHeight;
+    addFinalLine(cap, interim, text, MAX_LINES);
+    cap.scrollTop = 0;
   }
 
   // ---------- Reconocimiento de voz con recuperación automática ----------
@@ -849,10 +860,10 @@
         // v4.0: no se descartan frases repetidas (antes «sí, sí» dicho dos veces se perdía)
         hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) });
         if (m.flush) diag.flushed = (diag.flushed || 0) + 1;
-        const el = $('interim'); if (el) el.textContent = '';
+        showInterim('');
         send({ t: 'interim', text: '' });
       } else {
-        const el = $('interim'); if (el) el.textContent = t;
+        showInterim(t);
         send({ t: 'interim', text: t.slice(0, MAX_TEXT) });
       }
     };
@@ -893,7 +904,7 @@
           if (t !== lastFinal) { lastFinal = t; hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) }); }
         } else interim += (interim ? ' ' : '') + t;
       }
-      const el = $('interim'); if (el) el.textContent = interim;
+      showInterim(interim);
       send({ t: 'interim', text: interim.slice(0, MAX_TEXT) });
     };
     rec.onerror = e => {
@@ -1016,7 +1027,7 @@
     capSize = Math.max(22, Math.min(72, capSize));
     document.documentElement.style.setProperty('--cap-size', capSize + 'px');
     store.set('teleo-cap', String(capSize));
-    const cap = $('captions'); if (cap) requestAnimationFrame(() => { cap.scrollTop = cap.scrollHeight; });
+    const cap = $('captions'); if (cap) requestAnimationFrame(() => { cap.scrollTop = 0; });
   }
 
   function setJoinStatus(text, isErr){
@@ -1202,24 +1213,24 @@
     const text = msg.text.slice(0, MAX_TEXT);
     const cap = $('captions'), interim = $('interim'); if (!interim) return;
     if (text && $('pill').textContent !== 'Subtítulos activos') setPill('Subtítulos activos', true);
-    const atEnd = nearEnd(cap);                       // si la persona subió a releer, no se la mueve
+    // Si la persona bajó a releer, el texto que está mirando no se mueve aunque arriba aparezcan frases nuevas
+    const atTop = nearTop(cap), before = cap.scrollHeight;
     if (msg.t === 'final') {
       if (!text) return;
-      cap.querySelectorAll('.line:not(.old)').forEach(l => l.classList.add('old'));
-      const d = document.createElement('div'); d.className = 'line'; d.textContent = text;   // siempre texto plano
-      cap.insertBefore(d, interim);
-      const lines = cap.querySelectorAll('.line');
-      if (lines.length > MAX_HISTORY) lines[0].remove();
+      addFinalLine(cap, interim, text, MAX_HISTORY);
       interim.textContent = '';
     } else {
-      interim.textContent = text;
+      showInterim(text);
     }
-    if (atEnd) cap.scrollTop = cap.scrollHeight;
-    else if (msg.t === 'final') $('toLast').style.display = 'block';
+    if (atTop) cap.scrollTop = 0;
+    else {
+      cap.scrollTop += cap.scrollHeight - before;
+      if (msg.t === 'final') $('toLast').style.display = 'block';
+    }
   }
-  function nearEnd(el){ return el.scrollHeight - el.scrollTop - el.clientHeight < 60; }
-  $('toLast').onclick = () => { const cap = $('captions'); cap.scrollTop = cap.scrollHeight; $('toLast').style.display = 'none'; };
-  $('captions').addEventListener('scroll', () => { if (role === 'guest' && nearEnd($('captions'))) $('toLast').style.display = 'none'; });
+  function nearTop(el){ return el.scrollTop < 60; }
+  $('toLast').onclick = () => { $('captions').scrollTop = 0; $('toLast').style.display = 'none'; };
+  $('captions').addEventListener('scroll', () => { if (role === 'guest' && nearTop($('captions'))) $('toLast').style.display = 'none'; });
 
   // ---------- Arranque ----------
   document.querySelectorAll('.logcopy').forEach(b => b.addEventListener('click', async () => {
