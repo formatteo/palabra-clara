@@ -1,4 +1,4 @@
-/* Palabra Clara v4.0 - videollamada con subtítulos */
+/* Palabra Clara v4.1 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.0';
+  const APP_VERSION = '4.1';
   const MAX_LINES = 6;                     // frases visibles en la pantalla de quien habla
   const MAX_HISTORY = 300;                 // frases que conserva la pantalla de quien lee (puede volver atrás)
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -728,6 +728,7 @@
 
   function hostShowFinal(text){
     const cap = $('captions'), interim = $('interim');
+    cap.querySelectorAll('.line:not(.old)').forEach(l => l.classList.add('old'));   // igual que en la pantalla de quien lee
     const d = document.createElement('div'); d.className = 'line'; d.textContent = text;
     cap.insertBefore(d, interim);
     const lines = cap.querySelectorAll('.line');
