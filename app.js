@@ -1,4 +1,4 @@
-/* Palabra Clara v4.5 - videollamada con subtítulos */
+/* Palabra Clara v4.6 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.5';
+  const APP_VERSION = '4.6';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
   const MAX_LINES = 2;
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -909,6 +909,8 @@
       if (m.kind === 'final') {
         // v4.0: no se descartan frases repetidas (antes «sí, sí» dicho dos veces se perdía)
         t = puntuar(t, true, m.tone);
+        // v4.6: el registro muestra cómo se midió la entonación de cada frase (para ajustar con evidencia)
+        if (typeof m.toneInfo === 'string') clog('Entonación «' + t.slice(0, 40) + '» → ' + (m.tone === 'q' ? 'pregunta' : m.tone === 'e' ? 'exclamación' : 'afirmación') + ' · ' + m.toneInfo.slice(0, 160));
         if (m.tone === 'q') diag.toneQ = (diag.toneQ || 0) + 1;
         if (m.tone === 'e') diag.toneE = (diag.toneE || 0) + 1;
         hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) });

@@ -401,7 +401,7 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         if (text.isEmpty()) return
         errorsInRow = 0
         val o = JSONObject().put("t", "asr").put("kind", kind).put("text", text)
-        if (kind == "final") o.put("tone", try { prosody.classify() } catch (_: Throwable) { "" })
+        if (kind == "final") putTone(o)
         emit(o.toString())
     }
 
@@ -409,8 +409,17 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     private fun flushPartial() {
         val t = lastPartial
         lastPartial = ""
-        if (t.isNotEmpty()) emit(JSONObject().put("t", "asr").put("kind", "final").put("text", t).put("flush", true)
-            .put("tone", try { prosody.classify() } catch (_: Throwable) { "" }).toString())
+        if (t.isNotEmpty()) emit(putTone(JSONObject().put("t", "asr").put("kind", "final").put("text", t).put("flush", true)).toString())
+    }
+
+    private fun putTone(o: JSONObject): JSONObject {
+        try {
+            val r = prosody.classify()
+            o.put("tone", r.tone).put("toneInfo", r.info)
+        } catch (t: Throwable) {
+            o.put("tone", "").put("toneInfo", "error " + t.javaClass.simpleName)
+        }
+        return o
     }
 
     private fun emitState(s: String, err: String?) {
