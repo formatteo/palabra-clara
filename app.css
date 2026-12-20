@@ -88,9 +88,12 @@ button{font:inherit;border:0;border-radius:18px;cursor:pointer;color:#fff}
 .captions .interim:not(:empty) ~ .line{display:none}      /* v4.8: mientras se habla, solo se ve lo que se está diciendo */
 .captions .line.old{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}   /* v4.4: la anterior ocupa un solo renglón */
 /* v4.8: cámara de quien lee apagada por defecto; aviso cuando la cámara de la otra persona está apagada */
-.videos.selfoff #localVideo{display:none}
+.videos.selfoff #localVideo{visibility:hidden}
 .videos.remoteoff #remoteVideo{visibility:hidden}
 .videos.remoteoff::after{content:"Cámara de la otra persona apagada";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 24px;font-size:22px;font-weight:600;color:var(--muted)}
 .bar .cambtn.on{background:var(--accent)}
 .bar.guestbar button{font-size:20px}
 .bar.guestbar .cambtn{flex:2;line-height:1.15}
+/* v4.9: quien lee ve a la otra persona COMPLETA (sin recortar), también en un computador con pantalla ancha */
+.videos.guest #remoteVideo{object-fit:contain}
+@media (orientation:landscape){ .videos.guest{height:58dvh} }

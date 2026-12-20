@@ -30,9 +30,11 @@ class Prosody {
         const val MAX_LAG = RATE / 70      // tono mínimo 70 Hz
         const val CLOSE_HOPS = 15          // 300 ms sin voz cierran la frase
         const val FINAL_HOPS = 35          // zona final: últimos 700 ms con voz
-        const val Q_RISE = 1.5             // semitonos de subida desde el valle hasta el final
-        const val Q_P10 = 1.5              // final sobre el 10 % más grave de la frase
-        const val Q_MED = -0.8             // final respecto del tono medio de la frase
+        // v4.9: ajustado con la voz real de quien habla (registro del 20-12-2026). Sus preguntas reales subieron
+        // +6 a +11 semitonos y terminaron +6,7 a +8,2 sobre su tono medio; las afirmaciones marcadas por error
+        // como pregunta terminaron entre -0,4 y +1,1. Ahora se exigen las DOS condiciones.
+        const val Q_RISE = 3.0             // subida desde el valle de los últimos 700 ms hasta el final
+        const val Q_MED = 4.0              // el final debe quedar claramente sobre el tono medio de la frase
         const val E_MED = 2.5              // semitonos sobre el tono habitual
     }
 
@@ -144,7 +146,7 @@ class Prosody {
         val endMed = endS - m
         val endP10 = endS - p10
         var tone = ""
-        if (rise >= Q_RISE || endP10 >= Q_P10 || endMed >= Q_MED) tone = "q"
+        if (rise >= Q_RISE && endMed >= Q_MED) tone = "q"
         else if (nBase >= 3 && (m >= baseSemi + E_MED || (p90 >= baseP90 + 3 && vdb >= baseDb + 3))) tone = "e"
         if (tone != "q") {                       // también se ajusta (lento) con exclamaciones: no se queda pegado
             val w = if (nBase == 0) 1.0 else if (tone == "") 0.25 else 0.08

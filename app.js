@@ -1,4 +1,4 @@
-/* Palabra Clara v4.8 - videollamada con subtítulos */
+/* Palabra Clara v4.9 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.8';
+  const APP_VERSION = '4.9';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
   const MAX_LINES = 1;            // v4.8: solo la frase actual (en tiempo real); no quedan frases anteriores
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -159,9 +159,9 @@
       const a = await nativeAudioTrack();
       return new MediaStream([v.getVideoTracks()[0], a]);
     }
-    // v4.8: quien lee entra con la cámara APAGADA; la enciende con el botón «Activar cámara»
+    // v4.9: la cámara de quien lee SÍ se envía (usted la ve); lo que se oculta es su propia imagen en su pantalla
     return navigator.mediaDevices.getUserMedia({
-      video: role === 'guest' ? false : { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
   }
@@ -195,39 +195,17 @@
     const t = pc.getTransceivers().find(x => x.receiver && x.receiver.track && x.receiver.track.kind === 'video');   // cámara apagada
     return t ? t.sender : null;
   }
-  // Cámara de quien lee (v4.8): apagada al entrar; se enciende y apaga con su botón
-  let guestCamOn = false;
-  async function setGuestCam(on){
-    if (camBusy) return;
-    camBusy = true;
-    const btn = $('btnCam');
-    try {
-      const sender = videoSender();
-      if (on) {
-        const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
-        const nt = s.getVideoTracks()[0];
-        localStream.addTrack(nt);
-        if (sender) await sender.replaceTrack(nt);
-        const v = $('localVideo'); v.srcObject = null; v.srcObject = localStream;
-        try { await v.play(); } catch {}
-      } else {
-        if (sender) await sender.replaceTrack(null);
-        localStream.getVideoTracks().forEach(t => { localStream.removeTrack(t); t.stop(); });
-      }
-      guestCamOn = on;
-      clog('Cámara: ' + (on ? 'activada' : 'apagada'));
-      safeSend(conn, { t: 'cam', on });
-    } catch (e) {
-      clog('Cámara: no se pudo activar (' + (e && e.name || e) + ')');
-      if (btn) { btn.textContent = 'Sin permiso de cámara'; setTimeout(updateCamBtn, 3000); }
-    }
-    $('videos').classList.toggle('selfoff', !guestCamOn);
+  // v4.9: quien lee no ve su propia imagen al entrar (su cámara igual se envía). El botón la muestra u oculta.
+  let guestCamOn = false;             // true = ve su propia imagen
+  function setGuestCam(on){
+    guestCamOn = on;
+    $('videos').classList.toggle('selfoff', !on);
+    clog('Imagen propia: ' + (on ? 'visible' : 'oculta'));
     updateCamBtn();
-    camBusy = false;
   }
   function updateCamBtn(){
     const b = $('btnCam'); if (!b) return;
-    b.textContent = guestCamOn ? 'Apagar cámara' : 'Activar cámara';
+    b.textContent = guestCamOn ? 'Ocultar mi imagen' : 'Ver mi imagen';
     b.classList.toggle('on', guestCamOn);
   }
   async function replaceVideo(constraints){
@@ -498,7 +476,6 @@
     const wasGuest = role === 'guest';
     role = null;
     $('captions').innerHTML = ''; sentFinals = 0; nativeMuted = false; diag.flushed = 0;
-    if (localStream) localStream.getVideoTracks().forEach(t => t.stop());
     guestCamOn = false; remoteCamOn = true; $('videos').classList.remove('selfoff', 'remoteoff');
     if ($('pill').parentNode !== $('videos')) $('videos').insertBefore($('pill'), $('tapAudio'));
     if (wasGuest) { show('join'); $('joinStatus').textContent = 'Llamada terminada.'; }
@@ -1239,7 +1216,7 @@
         if (!authed) {
           if (msg.t === 'auth-ok') {
             authed = true; clearTimeout(guard); guestByeReceived = false; lastCapSeq = 0; directCapAt = 0;
-            safeSend(c, { t: 'cam', on: guestCamOn });
+            safeSend(c, { t: 'cam', on: true });          // su cámara se envía siempre
             step = 'iniciando la llamada';
             clog('Clave aceptada → iniciando llamada');
             const k = webLink(c, true, s => { if (call !== k) return; clog('Llamada: video y audio recibidos'); enterCallGuest(); attachRemote(s); }, st => {
