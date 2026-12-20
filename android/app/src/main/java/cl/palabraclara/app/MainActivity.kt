@@ -164,6 +164,9 @@ class MainActivity : Activity() {
         val channel = WebViewCompat.createWebMessageChannel(web)
         port = channel[0]
         WebViewCompat.postWebMessage(web, WebMessageCompat("palabra-port", arrayOf(channel[1])), Uri.parse("https://$ASSET_HOST"))
+        main.removeCallbacks(pinger)
+        lastPong = 0
+        main.postDelayed(pinger, 2000)
     }
 
     private fun sendToPage(json: String) {
@@ -198,6 +201,29 @@ class MainActivity : Activity() {
         }
     }
 
+    // v4.7: detector de página detenida. La app envía una señal cada 2 s y la página responde.
+    // Si Android pausa la página en segundo plano, al volver se informa cuánto tiempo estuvo detenida.
+    private var pingN = 0
+    @Volatile private var lastPong = 0L
+    @Volatile private var capAtPong = 0
+    private val pinger = object : Runnable {
+        override fun run() {
+            sendToPage("{\"t\":\"ping\",\"n\":" + (++pingN) + "}")
+            main.postDelayed(this, 2000)
+        }
+    }
+
+    private fun onPong() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val sent = rtc?.capSent ?: 0
+        val prev = lastPong
+        if (prev > 0 && now - prev > 6000) {
+            sendToPage("{\"t\":\"gap\",\"s\":" + ((now - prev) / 1000) + ",\"sent\":" + (sent - capAtPong) + "}")
+        }
+        lastPong = now
+        capAtPong = sent
+    }
+
     // Registro de conexión: avisar a la página cuando la app pasa a segundo plano o vuelve
     override fun onPause() {
         super.onPause()
@@ -215,6 +241,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(pinger)
         CallService.stop(this)
         rtc?.release()
         rtc = null
@@ -225,10 +252,14 @@ class MainActivity : Activity() {
     }
 
     @Synchronized private fun rtcEngine(): NativeRtc =
-        rtc ?: NativeRtc(this, videoLayer, audio) { json -> sendToPage(json) }.also { rtc = it }
+        rtc ?: NativeRtc(this, videoLayer, audio) { json -> sendToPage(json) }.also { r ->
+            rtc = r
+            audio.capSink = { json -> r.sendCaption(json) }       // subtítulos directos a quien lee
+        }
 
     /** Funciones que la página puede llamar (window.PalabraNative). */
     inner class Bridge {
+        @JavascriptInterface fun pong(@Suppress("UNUSED_PARAMETER") n: Int) { onPong() }
         // Llamada nativa con cancelación de eco (versión 4.0)
         @JavascriptInterface fun rtcAvailable(): Boolean = rtcEngine().available()
         @JavascriptInterface fun rtcStart(): Boolean = rtcEngine().start()

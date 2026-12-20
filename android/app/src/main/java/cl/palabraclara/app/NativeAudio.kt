@@ -76,6 +76,53 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     private var pipeRead: ParcelFileDescriptor? = null
     private val restart = Runnable { if (wantAsr && !sessionActive) startSession() }
 
+    // v4.7: vigilancia del reconocimiento. Si usted habla y Google no responde, o el envío de audio
+    // queda bloqueado, se reinicia solo (antes quedaba «pegado» hasta que ocurría un error).
+    @Volatile private var writeStartedAt = 0L          // > 0 mientras se escribe audio al reconocimiento
+    @Volatile private var writerGen = 0
+    private var lastAsrOut = 0L                         // última respuesta del reconocimiento (main)
+    private var framesAtLastOut = 0L
+    private var seq = 0                                 // número de frase final (evita duplicados en quien lee)
+    /** Envío directo de subtítulos por la llamada nativa (no depende de la página). */
+    @Volatile var capSink: ((String) -> Unit)? = null
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!wantAsr) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            val ws = writeStartedAt
+            val voice = prosody.activeFrames - framesAtLastOut          // cuadros de 20 ms con voz desde la última respuesta
+            val reason = when {
+                ws > 0 && now - ws > 2500 -> "envio-bloqueado"
+                sessionActive && lastAsrOut > 0 && now - lastAsrOut > 10000 && voice > 200 -> "sin-respuesta"
+                else -> null
+            }
+            if (reason != null) hardRestart(reason)
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    private fun markAsrOut() {
+        lastAsrOut = android.os.SystemClock.elapsedRealtime()
+        framesAtLastOut = prosody.activeFrames
+    }
+
+    private fun hardRestart(reason: String) {
+        emit(JSONObject().put("t", "state").put("s", "info").put("detail", "reinicio-" + reason).toString())
+        flushPartial()
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+        endSession()
+        if (writeStartedAt > 0) {                           // escritor bloqueado: se reemplaza por uno nuevo
+            writeStartedAt = 0
+            writerGen++
+            writerOn = false
+            ensureWriter()
+        }
+        markAsrOut()
+        scheduleRestart(200)
+    }
+
     // ===================== Micrófono =====================
 
     @SuppressLint("MissingPermission")
@@ -145,7 +192,8 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     private fun ensureWriter() {
         if (writerOn) return
         writerOn = true
-        writerThread = Thread({ writerLoop() }, "palabra-asr").also { it.start() }
+        val gen = writerGen
+        writerThread = Thread({ writerLoop(gen) }, "palabra-asr").also { it.start() }
     }
 
     /** Prueba de salida: "media" = modo normal de Android (multimedia); "call" = modo llamada. */
@@ -212,8 +260,8 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         }
     }
 
-    private fun writerLoop() {
-        while (writerOn) {
+    private fun writerLoop(gen: Int) {
+        while (writerOn && gen == writerGen) {
             val out = pipeOut
             if (out == null) {                                  // reconocimiento reiniciándose: el audio espera en la cola
                 try { Thread.sleep(20) } catch (_: InterruptedException) {}
@@ -221,8 +269,11 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
             }
             val b = try { queue.pollFirst(200, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { null } ?: continue
             try {
+                writeStartedAt = android.os.SystemClock.elapsedRealtime()
                 out.write(b)
+                writeStartedAt = 0
             } catch (_: IOException) {
+                writeStartedAt = 0
                 if (pipeOut === out) pipeOut = null
                 queue.offerFirst(b)                             // se entrega a la siguiente sesión
             }
@@ -238,6 +289,9 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         ensureWriter()
         if (Build.VERSION.SDK_INT < 33) emitState("unsupported", null)
         if (!sessionActive) startSession()
+        markAsrOut()
+        main.removeCallbacks(watchdog)
+        main.postDelayed(watchdog, 1000)
     }
 
     fun stopAsr() {
@@ -246,6 +300,7 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         lastPartial = ""
         prosody.reset()
         main.removeCallbacks(restart)
+        main.removeCallbacks(watchdog)
         try { recognizer?.cancel() } catch (_: Exception) {}
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = null
@@ -346,8 +401,8 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     }
 
     private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) { emitState("listening", null) }
-        override fun onBeginningOfSpeech() { emitState("speech", null) }
+        override fun onReadyForSpeech(params: Bundle?) { markAsrOut(); emitState("listening", null) }
+        override fun onBeginningOfSpeech() { markAsrOut(); emitState("speech", null) }
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
@@ -400,16 +455,33 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         if (kind == "final") lastPartial = "" else if (text.isNotEmpty()) lastPartial = text
         if (text.isEmpty()) return
         errorsInRow = 0
+        markAsrOut()
         val o = JSONObject().put("t", "asr").put("kind", kind).put("text", text)
-        if (kind == "final") putTone(o)
+        if (kind == "final") { putTone(o); o.put("seq", ++seq) }
         emit(o.toString())
+        sendCap(o)
+    }
+
+    /** Copia del subtítulo directo a quien lee por la llamada nativa (texto sin puntuar: lo puntúa su página). */
+    private fun sendCap(o: JSONObject) {
+        val sink = capSink ?: return
+        try {
+            val c = JSONObject().put("t", if (o.optString("kind") == "final") "final" else "interim").put("text", o.optString("text").take(500))
+            if (o.has("seq")) c.put("seq", o.getInt("seq"))
+            if (o.has("tone")) c.put("tone", o.optString("tone"))
+            sink(c.toString())
+        } catch (_: Exception) {}
     }
 
     /** La sesión terminó sin texto final: lo último reconocido se entrega como final para no perderlo. */
     private fun flushPartial() {
         val t = lastPartial
         lastPartial = ""
-        if (t.isNotEmpty()) emit(putTone(JSONObject().put("t", "asr").put("kind", "final").put("text", t).put("flush", true)).toString())
+        if (t.isNotEmpty()) {
+            val o = putTone(JSONObject().put("t", "asr").put("kind", "final").put("text", t).put("flush", true)).put("seq", ++seq)
+            emit(o.toString())
+            sendCap(o)
+        }
     }
 
     private fun putTone(o: JSONObject): JSONObject {

@@ -43,6 +43,8 @@ class Prosody {
     private var fill = 0
     private var hop = 0L
     private var noiseDb = -60.0
+    /** Cuadros de 20 ms con voz desde el inicio (lo usa la vigilancia del reconocimiento). */
+    @Volatile var activeFrames = 0L
 
     // Frase en curso: tono (semitonos respecto de 100 Hz, NaN sin tono) y volumen (dB) de cada cuadro con voz
     private val phSemi = ArrayList<Double>()
@@ -100,6 +102,7 @@ class Prosody {
             }
             if (best > 0.55 && bestLag > 0) s = 12.0 * ln(RATE.toDouble() / bestLag / 100.0) / ln(2.0)
             phSemi += s; phDb += d; silent = 0
+            activeFrames++
             if (phSemi.size > 600) {                       // frase muy larga: se guardan los últimos 8 s
                 phSemi.subList(0, 200).clear(); phDb.subList(0, 200).clear()
             }

@@ -75,6 +75,10 @@ class NativeRtc(
     private var remoteSet = false
     private val pendingCands = mutableListOf<IceCandidate>()
     private var remoteVideo: VideoTrack? = null
+    // v4.7: canal de subtítulos dentro de la llamada nativa (lo crea quien lee). Los subtítulos llegan
+    // aunque Android pause la página de la app en segundo plano.
+    @Volatile private var capDc: DataChannel? = null
+    @Volatile var capSent = 0
 
     private var localView: VideoView? = null
     private var remoteView: VideoView? = null
@@ -266,6 +270,9 @@ class NativeRtc(
     private fun closePcInternal() {
         val p = pc ?: return
         pc = null
+        val dc = capDc
+        capDc = null
+        if (dc != null) { try { dc.unregisterObserver(); dc.close(); dc.dispose() } catch (_: Throwable) {} }
         remoteSet = false
         pendingCands.clear()
         val rv = remoteVideo
@@ -377,6 +384,17 @@ class NativeRtc(
         v.visibility = View.VISIBLE
     }
 
+    /** Envía un subtítulo (JSON) a quien lee por el canal nativo, si está abierto. */
+    fun sendCaption(json: String) {
+        val dc = capDc ?: return
+        try {
+            if (dc.state() != DataChannel.State.OPEN) return
+            val bytes = json.toByteArray(Charsets.UTF_8)
+            if (bytes.size > 4000) return
+            if (dc.send(DataChannel.Buffer(java.nio.ByteBuffer.wrap(bytes), false))) capSent++
+        } catch (_: Throwable) {}
+    }
+
     // ===================== Estadísticas (audio recibido) =====================
 
     private fun scheduleStats(id: Int) {
@@ -470,7 +488,17 @@ class NativeRtc(
         override fun onIceCandidatesRemoved(cs: Array<out IceCandidate>?) {}
         override fun onAddStream(s: MediaStream?) {}
         override fun onRemoveStream(s: MediaStream?) {}
-        override fun onDataChannel(dc: DataChannel?) {}
+        override fun onDataChannel(dc: DataChannel?) {
+            if (dc == null || id != pcId || dc.label() != "subtitulos") return
+            capDc = dc
+            dc.registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previous: Long) {}
+                override fun onStateChange() {
+                    emitJson(JSONObject().put("k", "capdc").put("id", id).put("s", dc.state().name.lowercase()))
+                }
+                override fun onMessage(buffer: DataChannel.Buffer?) {}      // quien lee no envía nada por aquí
+            })
+        }
         override fun onRenegotiationNeeded() {}
         override fun onTrack(t: RtpTransceiver?) {
             val track = t?.receiver?.track() ?: return

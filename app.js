@@ -1,4 +1,4 @@
-/* Palabra Clara v4.6 - videollamada con subtítulos */
+/* Palabra Clara v4.7 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.6';
+  const APP_VERSION = '4.7';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
   const MAX_LINES = 2;
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -97,6 +97,8 @@
     } else if (m.t === 'asr' && nativeHandlers.asr) nativeHandlers.asr(m);
     else if (m.t === 'state' && nativeHandlers.state) nativeHandlers.state(m);
     else if (m.t === 'rtc') onNativeRtc(m);
+    else if (m.t === 'ping') { try { window.PalabraNative.pong(m.n | 0); } catch {} }
+    else if (m.t === 'gap') clog('Android detuvo esta pantalla ' + (m.s | 0) + ' s (segundo plano). Subtítulos enviados directo a la otra persona en ese tiempo: ' + (m.sent | 0));
     else if (m.t === 'life') {
       clog('App Android: ' + (m.s === 'pause' ? 'en segundo plano' : m.s === 'resume' ? 'de vuelta en pantalla' : String(m.s)));
       if (m.s === 'resume') reconnectNow('app de vuelta en pantalla');
@@ -348,6 +350,13 @@
       close(){ if (link.closed) return; link.closed = true; try { pc.close(); } catch {} } };
     let remoteSet = false; const pending = [];
     if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+    // v4.7: quien lee abre un canal de subtítulos dentro de la llamada. Si quien habla usa la app,
+    // los subtítulos llegan directo por aquí, aunque Android pause la pantalla de la app.
+    if (offerer) {
+      const dc = pc.createDataChannel('subtitulos', { ordered: true });
+      dc.onopen = () => clog('Canal directo de subtítulos: abierto');
+      dc.onmessage = e => { if (!link.closed) onDirectCaption(e.data); };
+    }
     pc.onicecandidate = e => { const x = e.candidate && cleanCand(e.candidate.toJSON()); if (x && !link.closed) safeSend(c, { t: 'sig', c: x }); };
     pc.ontrack = e => { if (!link.closed) onRemote(e.streams[0] || new MediaStream([e.track])); };
     pc.addEventListener('iceconnectionstatechange', () => clog('Llamada · ICE: ' + pc.iceConnectionState));
@@ -913,7 +922,7 @@
         if (typeof m.toneInfo === 'string') clog('Entonación «' + t.slice(0, 40) + '» → ' + (m.tone === 'q' ? 'pregunta' : m.tone === 'e' ? 'exclamación' : 'afirmación') + ' · ' + m.toneInfo.slice(0, 160));
         if (m.tone === 'q') diag.toneQ = (diag.toneQ || 0) + 1;
         if (m.tone === 'e') diag.toneE = (diag.toneE || 0) + 1;
-        hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) });
+        hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT), seq: Number.isInteger(m.seq) ? m.seq : undefined });
         if (m.flush) diag.flushed = (diag.flushed || 0) + 1;
         showInterim('');
         send({ t: 'interim', text: '' });
@@ -930,6 +939,8 @@
       if (m.s === 'error') { diag.lastErr = String(m.err || '?').slice(0, 40); if (m.err === 'no-speech') diag.noSpeech++; }
       if (m.s === 'unsupported') { setPill('Este teléfono no permite subtítulos sin cortar la voz', false); updateHint('Su versión de Android no permite que el reconocimiento de Google use el audio de la llamada. Se necesita Android 13 o superior.'); }
       if (m.s === 'info' && m.detail === 'sin-puntuacion-automatica') clog('Reconocimiento: este teléfono no admite puntuación automática en español; se agrega de forma básica');
+      if (m.s === 'info' && /^reinicio-/.test(m.detail || '')) clog('Reconocimiento reiniciado: ' + ({ 'reinicio-sin-respuesta': 'usted hablaba y Google no respondía', 'reinicio-envio-bloqueado': 'el audio no avanzaba hacia Google' }[m.detail] || m.detail));
+      if (m.s === 'error' && m.err) clog('Reconocimiento: error ' + m.err);
       if (m.api) nativeApi = m.api;
       renderNativeDiag();
     };
@@ -1171,7 +1182,7 @@
         if (!msg || typeof msg.t !== 'string') return;
         if (!authed) {
           if (msg.t === 'auth-ok') {
-            authed = true; clearTimeout(guard); guestByeReceived = false;
+            authed = true; clearTimeout(guard); guestByeReceived = false; lastCapSeq = 0; directCapAt = 0;
             step = 'iniciando la llamada';
             clog('Clave aceptada → iniciando llamada');
             const k = webLink(c, true, s => { if (call !== k) return; clog('Llamada: video y audio recibidos'); enterCallGuest(); attachRemote(s); }, st => {
@@ -1261,7 +1272,20 @@
     keepAwake();
   }
 
+  // Subtítulo directo desde la app de quien habla (texto sin puntuar: se puntúa aquí, con la misma regla)
+  let directCapAt = 0, lastCapSeq = 0;
+  function onDirectCaption(data){
+    if (typeof data !== 'string' || data.length > 4000) return;
+    let m; try { m = JSON.parse(data); } catch { return; }
+    if (!m || (m.t !== 'final' && m.t !== 'interim') || typeof m.text !== 'string') return;
+    directCapAt = Date.now();
+    const tone = m.tone === 'q' || m.tone === 'e' ? m.tone : '';
+    onCaption({ t: m.t, text: puntuar(m.text.slice(0, MAX_TEXT), m.t === 'final', tone), seq: m.seq, direct: true });
+  }
   function onCaption(msg){
+    // La misma frase puede llegar por los dos caminos: se muestra una sola vez (número de frase)
+    if (msg.t === 'final' && Number.isInteger(msg.seq)) { if (msg.seq <= lastCapSeq) return; lastCapSeq = msg.seq; }
+    if (msg.t === 'interim' && !msg.direct && Date.now() - directCapAt < 3000) return;
     if (msg.t === 'status') {
       if (msg.s === 'stalled') setPill('Esperando texto…', false);
       else if (msg.s === 'ok') setPill('Subtítulos activos', true);
