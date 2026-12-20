@@ -1,4 +1,4 @@
-/* Palabra Clara v4.3 - videollamada con subtítulos */
+/* Palabra Clara v4.4 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.3';
+  const APP_VERSION = '4.4';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
   const MAX_LINES = 2;
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -752,6 +752,37 @@
     const words = el.textContent.replace(/^… /, '').split(' ');
     while (words.length > 1 && el.offsetHeight > max) { words.shift(); el.textContent = '… ' + words.join(' '); }
   }
+  // v4.4: puntuación para quien lee. El reconocimiento de Google entrega puntos, comas y signos cuando
+  // el teléfono lo permite; aquí se completa lo propio del español y lo que falte:
+  //  - mayúscula inicial;
+  //  - signos de apertura «¿» y «¡» (Google suele entregar solo «?» y «!»);
+  //  - si la frase llega sin ningún signo: «¿…?» cuando empieza con una palabra interrogativa con tilde,
+  //    o punto final en los demás casos (solo en frases terminadas, no en la que se está diciendo).
+  // Palabras que casi siempre inician una pregunta («qué» y «cuánto» se excluyen: suelen ser exclamaciones, «¡qué rico!»)
+  const INTERROG = /^(cómo|cuándo|dónde|adónde|por qué|quién|quiénes|cuál|cuáles)(?=[\s,]|$)/i;
+  const ASKWORD = /,\s+((?:qué|cómo|cuándo|dónde|adónde|por qué|quién|quiénes|cuál|cuáles|cuánto|cuánta|cuántos|cuántas)(?=[\s,]|$))/i;
+  function abrirSigno(sent, sign){
+    const open = sign === '?' ? '¿' : '¡';
+    if (sent.includes(open)) return sent;
+    const m = sent.match(ASKWORD);                                 // «Hola mamá, ¿cómo estás?»
+    if (sign === '?' && m) return sent.slice(0, m.index) + ', ¿' + sent.slice(m.index).replace(/^,\s+/, '');
+    return open + sent;
+  }
+  function puntuar(t, final){
+    t = String(t || '').replace(/\s+/g, ' ').trim();
+    if (!t) return t;
+    t = t.replace(/\s+([.,;:!?])/g, '$1');                         // sin espacio antes de los signos
+    const parts = t.match(/.+?(?:[.!?…]+(?=\s|$)|$)/g) || [t];     // oraciones con su signo final (no corta «5.30»)
+    const out = parts.map((p, i) => {
+      let x = p.trim(); if (!x) return '';
+      const end = x.match(/[.!?…]+$/);
+      if (end && /[?!]/.test(end[0])) x = abrirSigno(x, end[0].includes('?') ? '?' : '!');
+      else if (!end && final && i === parts.length - 1) x = INTERROG.test(x.replace(/^[¿¡]/, '')) ? abrirSigno(x + '?', '?') : x + '.';
+      return x.replace(/^([¿¡]?)(\p{Ll})/u, (a, o, c) => o + c.toUpperCase());   // mayúscula al inicio de cada oración
+    });
+    return out.filter(Boolean).join(' ');
+  }
+
   function hostShowFinal(text){
     const cap = $('captions'), interim = $('interim');
     addFinalLine(cap, interim, text, MAX_LINES);
@@ -863,17 +894,19 @@
     wantRec = true;
     nativeHandlers.asr = m => {
       if (typeof m.text !== 'string') return;
-      const t = m.text.trim();
+      let t = m.text.trim();
       diag.results++; renderNativeDiag();
       if (!t) return;
       onRecognized();
       if (m.kind === 'final') {
         // v4.0: no se descartan frases repetidas (antes «sí, sí» dicho dos veces se perdía)
+        t = puntuar(t, true);
         hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) });
         if (m.flush) diag.flushed = (diag.flushed || 0) + 1;
         showInterim('');
         send({ t: 'interim', text: '' });
       } else {
+        t = puntuar(t, false);
         showInterim(t);
         send({ t: 'interim', text: t.slice(-MAX_TEXT) });   // lo más nuevo nunca se corta
       }
@@ -884,6 +917,7 @@
       if (m.s === 'speech') diag.speech++;
       if (m.s === 'error') { diag.lastErr = String(m.err || '?').slice(0, 40); if (m.err === 'no-speech') diag.noSpeech++; }
       if (m.s === 'unsupported') { setPill('Este teléfono no permite subtítulos sin cortar la voz', false); updateHint('Su versión de Android no permite que el reconocimiento de Google use el audio de la llamada. Se necesita Android 13 o superior.'); }
+      if (m.s === 'info' && m.detail === 'sin-puntuacion-automatica') clog('Reconocimiento: este teléfono no admite puntuación automática en español; se agrega de forma básica');
       if (m.api) nativeApi = m.api;
       renderNativeDiag();
     };
@@ -912,9 +946,10 @@
         const r = e.results[i], t = r[0].transcript.trim();
         if (!t) continue;
         if (r.isFinal) {
-          if (t !== lastFinal) { lastFinal = t; hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) }); }
+          if (t !== lastFinal) { lastFinal = t; const f = puntuar(t, true); hostShowFinal(f); send({ t: 'final', text: f.slice(0, MAX_TEXT) }); }
         } else interim += (interim ? ' ' : '') + t;
       }
+      interim = puntuar(interim, false);
       showInterim(interim);
       send({ t: 'interim', text: interim.slice(-MAX_TEXT) });
     };

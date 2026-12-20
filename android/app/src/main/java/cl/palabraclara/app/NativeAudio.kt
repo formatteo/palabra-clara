@@ -61,6 +61,9 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     // --- Reconocimiento ---
     private var recognizer: SpeechRecognizer? = null
     private var onDevice = false
+    // v4.4: puntuación automática (puntos, comas, signos) y sin ocultar palabras. Si el reconocedor
+    // no acepta el formato para el idioma, se vuelve a intentar sin él.
+    private var useFormatting = true
     private var onDeviceFailed = false
     private var wantAsr = false
     private var sessionActive = false
@@ -290,6 +293,14 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
                 putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
+                // No ocultar con asteriscos las palabras que Google considera ofensivas (por defecto las oculta)
+                putExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
+                if (useFormatting) {
+                    // Puntuación y mayúsculas; prioriza la calidad de la puntuación
+                    putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
+                    // Sin punto provisorio al final del texto que se está diciendo (evita que aparezca y desaparezca)
+                    putExtra(RecognizerIntent.EXTRA_HIDE_PARTIAL_TRAILING_PUNCTUATION, true)
+                }
             }
         }
         try {
@@ -340,8 +351,13 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
             endSession()
             emitState("error", errorName(error))
             errorsInRow++
+            // Idioma no admitido con formato: primero se intenta sin puntuación automática
+            if (useFormatting && (error == 12 || error == 13)) {
+                useFormatting = false
+                emit(JSONObject().put("t", "state").put("s", "info").put("detail", "sin-puntuacion-automatica").toString())
+            }
             // Si el reconocimiento en el teléfono no tiene el idioma o falla seguido, usar el servicio de Google
-            if (onDevice && (error == 12 || error == 13 || error == 14 || errorsInRow >= 3)) {
+            else if (onDevice && (error == 12 || error == 13 || error == 14 || errorsInRow >= 3)) {
                 switchToCloudRecognizer()
                 errorsInRow = 0
             }
