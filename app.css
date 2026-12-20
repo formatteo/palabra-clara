@@ -85,5 +85,12 @@ button{font:inherit;border:0;border-radius:18px;cursor:pointer;color:#fff}
 .nrtc #remoteVideo,.nrtc #localVideo{visibility:hidden}          /* la app dibuja los videos encima */
 .nrtc #call > .pill{position:static;align-self:flex-start;margin:6px 10px 0}
 /* v4.3: mientras se escribe la frase nueva, abajo se ve solo la última confirmada (en gris) */
-.captions .interim:not(:empty) ~ .line ~ .line{display:none}
+.captions .interim:not(:empty) ~ .line{display:none}      /* v4.8: mientras se habla, solo se ve lo que se está diciendo */
 .captions .line.old{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}   /* v4.4: la anterior ocupa un solo renglón */
+/* v4.8: cámara de quien lee apagada por defecto; aviso cuando la cámara de la otra persona está apagada */
+.videos.selfoff #localVideo{display:none}
+.videos.remoteoff #remoteVideo{visibility:hidden}
+.videos.remoteoff::after{content:"Cámara de la otra persona apagada";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 24px;font-size:22px;font-weight:600;color:var(--muted)}
+.bar .cambtn.on{background:var(--accent)}
+.bar.guestbar button{font-size:20px}
+.bar.guestbar .cambtn{flex:2;line-height:1.15}

@@ -1,4 +1,4 @@
-/* Palabra Clara v4.7 - videollamada con subtítulos */
+/* Palabra Clara v4.8 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,9 +6,9 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.7';
+  const APP_VERSION = '4.8';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
-  const MAX_LINES = 2;
+  const MAX_LINES = 1;            // v4.8: solo la frase actual (en tiempo real); no quedan frases anteriores
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
   const MAX_PIN_FAILS = 5;                 // intentos fallidos antes de cambiar la sala
   const AUTH_TIMEOUT_MS = 10000;           // tiempo para enviar la clave tras conectar
@@ -136,7 +136,7 @@
     if (!nrtc) return;
     const on = role === 'host' && $('call').classList.contains('on');
     const box = el => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
-    try { window.PalabraNative.rtcLayout(JSON.stringify({ show: on, vw: window.innerWidth, r: box($('videos')), l: box($('localVideo')) })); } catch {}
+    try { window.PalabraNative.rtcLayout(JSON.stringify({ show: on, vw: window.innerWidth, r: remoteCamOn ? box($('videos')) : null, l: box($('localVideo')) })); } catch {}
   }
   function onShow(){ if (nrtc) requestAnimationFrame(nativeLayout); }
   window.addEventListener('resize', () => { if (nrtc) requestAnimationFrame(nativeLayout); });
@@ -159,8 +159,9 @@
       const a = await nativeAudioTrack();
       return new MediaStream([v.getVideoTracks()[0], a]);
     }
+    // v4.8: quien lee entra con la cámara APAGADA; la enciende con el botón «Activar cámara»
     return navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      video: role === 'guest' ? false : { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
   }
@@ -188,7 +189,46 @@
   let camInfo = '', camTimer = null, camRetries = 0, camBusy = false, camFacing = 'user';
   function videoSender(){
     const pc = call && call.peerConnection;
-    return pc ? pc.getSenders().find(x => x.track && x.track.kind === 'video') || null : null;
+    if (!pc) return null;
+    const s = pc.getSenders().find(x => x.track && x.track.kind === 'video');
+    if (s) return s;
+    const t = pc.getTransceivers().find(x => x.receiver && x.receiver.track && x.receiver.track.kind === 'video');   // cámara apagada
+    return t ? t.sender : null;
+  }
+  // Cámara de quien lee (v4.8): apagada al entrar; se enciende y apaga con su botón
+  let guestCamOn = false;
+  async function setGuestCam(on){
+    if (camBusy) return;
+    camBusy = true;
+    const btn = $('btnCam');
+    try {
+      const sender = videoSender();
+      if (on) {
+        const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+        const nt = s.getVideoTracks()[0];
+        localStream.addTrack(nt);
+        if (sender) await sender.replaceTrack(nt);
+        const v = $('localVideo'); v.srcObject = null; v.srcObject = localStream;
+        try { await v.play(); } catch {}
+      } else {
+        if (sender) await sender.replaceTrack(null);
+        localStream.getVideoTracks().forEach(t => { localStream.removeTrack(t); t.stop(); });
+      }
+      guestCamOn = on;
+      clog('Cámara: ' + (on ? 'activada' : 'apagada'));
+      safeSend(conn, { t: 'cam', on });
+    } catch (e) {
+      clog('Cámara: no se pudo activar (' + (e && e.name || e) + ')');
+      if (btn) { btn.textContent = 'Sin permiso de cámara'; setTimeout(updateCamBtn, 3000); }
+    }
+    $('videos').classList.toggle('selfoff', !guestCamOn);
+    updateCamBtn();
+    camBusy = false;
+  }
+  function updateCamBtn(){
+    const b = $('btnCam'); if (!b) return;
+    b.textContent = guestCamOn ? 'Apagar cámara' : 'Activar cámara';
+    b.classList.toggle('on', guestCamOn);
   }
   async function replaceVideo(constraints){
     const s = await navigator.mediaDevices.getUserMedia({ video: constraints, audio: false });
@@ -350,6 +390,8 @@
       close(){ if (link.closed) return; link.closed = true; try { pc.close(); } catch {} } };
     let remoteSet = false; const pending = [];
     if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+    // Sin cámara (apagada): igual se reserva el video, para encenderla después sin renegociar y para recibir la imagen
+    if (!localStream || !localStream.getVideoTracks().length) pc.addTransceiver('video', { direction: 'sendrecv' });
     // v4.7: quien lee abre un canal de subtítulos dentro de la llamada. Si quien habla usa la app,
     // los subtítulos llegan directo por aquí, aunque Android pause la pantalla de la app.
     if (offerer) {
@@ -358,7 +400,9 @@
       dc.onmessage = e => { if (!link.closed) onDirectCaption(e.data); };
     }
     pc.onicecandidate = e => { const x = e.candidate && cleanCand(e.candidate.toJSON()); if (x && !link.closed) safeSend(c, { t: 'sig', c: x }); };
-    pc.ontrack = e => { if (!link.closed) onRemote(e.streams[0] || new MediaStream([e.track])); };
+    // Una sola transmisión con todo lo recibido (la cámara encendida después llega sin «stream» propio)
+    const remote = new MediaStream();
+    pc.ontrack = e => { if (link.closed) return; if (!remote.getTracks().includes(e.track)) remote.addTrack(e.track); onRemote(remote); };
     pc.addEventListener('iceconnectionstatechange', () => clog('Llamada · ICE: ' + pc.iceConnectionState));
     pc.addEventListener('connectionstatechange', () => { clog('Llamada · conexión: ' + pc.connectionState); if (!link.closed) onState(pc.connectionState); });
     link.onSignal = async m => {
@@ -454,6 +498,8 @@
     const wasGuest = role === 'guest';
     role = null;
     $('captions').innerHTML = ''; sentFinals = 0; nativeMuted = false; diag.flushed = 0;
+    if (localStream) localStream.getVideoTracks().forEach(t => t.stop());
+    guestCamOn = false; remoteCamOn = true; $('videos').classList.remove('selfoff', 'remoteoff');
     if ($('pill').parentNode !== $('videos')) $('videos').insertBefore($('pill'), $('tapAudio'));
     if (wasGuest) { show('join'); $('joinStatus').textContent = 'Llamada terminada.'; }
     else { history.replaceState(null, '', location.pathname); show('home'); }
@@ -605,6 +651,7 @@
         if (authed) {                                         // después de entrar: «bye» o negociación de la llamada
           if (msg && msg.t === 'bye' && conn === c) { byeReceived = true; clog('La otra persona colgó'); hangUp(); }
           else if (msg && msg.t === 'sig' && conn === c) hostSignal(c, msg);
+          else if (msg && msg.t === 'cam' && conn === c) setRemoteCam(!!msg.on);
           return;
         }
         if (msg && msg.t === 'auth') clog('Clave recibida: ' + (msg.pin === roomPin ? 'correcta' : 'incorrecta'));
@@ -638,6 +685,15 @@
       try { await navigator.clipboard.writeText(link); $('btnCopy').textContent = 'Copiado'; }
       catch { $('btnCopy').textContent = 'Copie el enlace manualmente'; }
     };
+  }
+
+  // Cámara de la otra persona (v4.8): si está apagada se muestra un aviso en vez de una imagen negra
+  let remoteCamOn = true;
+  function setRemoteCam(on){
+    if (remoteCamOn !== on) clog('Cámara de la otra persona: ' + (on ? 'encendida' : 'apagada'));
+    remoteCamOn = on;
+    $('videos').classList.toggle('remoteoff', !on);
+    if (nrtc) requestAnimationFrame(nativeLayout);
   }
 
   // Negociación de la llamada (solo desde el canal autenticado)
@@ -1183,6 +1239,7 @@
         if (!authed) {
           if (msg.t === 'auth-ok') {
             authed = true; clearTimeout(guard); guestByeReceived = false; lastCapSeq = 0; directCapAt = 0;
+            safeSend(c, { t: 'cam', on: guestCamOn });
             step = 'iniciando la llamada';
             clog('Clave aceptada → iniciando llamada');
             const k = webLink(c, true, s => { if (call !== k) return; clog('Llamada: video y audio recibidos'); enterCallGuest(); attachRemote(s); }, st => {
@@ -1253,8 +1310,8 @@
 
   function enterCallGuest(){
     if ($('call').classList.contains('on')) return;
-    startCamWatch();
     $('videos').classList.add('guest');
+    $('videos').classList.toggle('selfoff', !guestCamOn);
     $('localVideo').srcObject = localStream;
     $('captions').style.removeProperty('--cap-size');
     $('captions').innerHTML = '<div class="micinfo" id="micInfo"></div><div class="interim" id="interim"></div>';
@@ -1267,7 +1324,11 @@
     minus.onclick = () => { capSize -= 4; applySize(); };
     plus.onclick = () => { capSize += 4; applySize(); };
     const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
-    $('bar').append(minus, plus, lbl, hang);
+    const cam = document.createElement('button'); cam.id = 'btnCam'; cam.className = 'cambtn';
+    cam.onclick = () => setGuestCam(!guestCamOn);
+    $('bar').append(minus, plus, cam, hang);          // v4.8: sin la etiqueta, para que quepan los cuatro botones
+    $('bar').classList.add('many', 'guestbar');
+    updateCamBtn();
     show('call');
     keepAwake();
   }

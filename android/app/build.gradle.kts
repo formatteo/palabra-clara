@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "4.7"
+        versionName = "4.8"
         // Solo teléfonos Android actuales (ARM): reduce el tamaño del APK
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
