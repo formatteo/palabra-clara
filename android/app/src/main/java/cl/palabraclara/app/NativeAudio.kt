@@ -64,6 +64,9 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     // v4.4: puntuación automática (puntos, comas, signos) y sin ocultar palabras. Si el reconocedor
     // no acepta el formato para el idioma, se vuelve a intentar sin él.
     private var useFormatting = true
+    private var formatTriedCloud = false
+    // v4.5: entonación (pregunta / exclamación) medida en el mismo audio que va al reconocimiento
+    private val prosody = Prosody()
     private var onDeviceFailed = false
     private var wantAsr = false
     private var sessionActive = false
@@ -135,6 +138,7 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
     /** Audio de 16 kHz mono PCM 16 bits para el reconocimiento. Si la cola se llena, se descarta lo más antiguo. */
     fun feedAsr(b: ByteArray) {
         if (!asrOn || muted) return
+        try { prosody.feed(b) } catch (_: Throwable) {}
         if (!queue.offerLast(b)) { queue.pollFirst(); queue.offerLast(b) }
     }
 
@@ -240,6 +244,7 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         wantAsr = false
         asrOn = false
         lastPartial = ""
+        prosody.reset()
         main.removeCallbacks(restart)
         try { recognizer?.cancel() } catch (_: Exception) {}
         try { recognizer?.destroy() } catch (_: Exception) {}
@@ -334,6 +339,8 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
 
     private fun switchToCloudRecognizer() {
         onDeviceFailed = true
+        // El servicio de Google en internet puede aceptar la puntuación aunque el del teléfono no: se prueba una vez
+        if (!formatTriedCloud) { formatTriedCloud = true; useFormatting = true }
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = null
     }
@@ -393,14 +400,17 @@ class NativeAudio(private val ctx: Context, private val emit: (String) -> Unit) 
         if (kind == "final") lastPartial = "" else if (text.isNotEmpty()) lastPartial = text
         if (text.isEmpty()) return
         errorsInRow = 0
-        emit(JSONObject().put("t", "asr").put("kind", kind).put("text", text).toString())
+        val o = JSONObject().put("t", "asr").put("kind", kind).put("text", text)
+        if (kind == "final") o.put("tone", try { prosody.classify() } catch (_: Throwable) { "" })
+        emit(o.toString())
     }
 
     /** La sesión terminó sin texto final: lo último reconocido se entrega como final para no perderlo. */
     private fun flushPartial() {
         val t = lastPartial
         lastPartial = ""
-        if (t.isNotEmpty()) emit(JSONObject().put("t", "asr").put("kind", "final").put("text", t).put("flush", true).toString())
+        if (t.isNotEmpty()) emit(JSONObject().put("t", "asr").put("kind", "final").put("text", t).put("flush", true)
+            .put("tone", try { prosody.classify() } catch (_: Throwable) { "" }).toString())
     }
 
     private fun emitState(s: String, err: String?) {

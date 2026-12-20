@@ -1,4 +1,4 @@
-/* Palabra Clara v4.4 - videollamada con subtítulos */
+/* Palabra Clara v4.5 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.4';
+  const APP_VERSION = '4.5';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
   const MAX_LINES = 2;
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -668,7 +668,7 @@
     if ($('call').classList.contains('on')) return;
     $('videos').classList.remove('guest');
     $('localVideo').srcObject = localStream;
-    $('captions').innerHTML = '<div class="hint" id="hint"></div><div class="diag" id="diag"></div><div class="interim" id="interim"></div>';
+    $('captions').innerHTML = '<div class="interim" id="interim"></div><div class="hint" id="hint"></div><div class="diag" id="diag"></div>';   // v4.5: el texto va arriba
     addSoundTools();
     $('captions').style.setProperty('--cap-size', '24px');
     setPill('Activando subtítulos…', false);
@@ -718,6 +718,7 @@
 
   function updateHint(extra){
     const h = $('hint'); if (!h) return;
+    if (extra) { h.dataset.warn = '1'; h.style.display = ''; } else delete h.dataset.warn;   // los avisos siempre se ven
     h.textContent = extra || ('Lo que usted dice aparece aquí y en la pantalla de la otra persona. ' + speechModeText() +
       (textOnly ? ' Modo «Solo texto»: la otra persona lee, pero no escucha su voz.' : ''));
   }
@@ -768,13 +769,19 @@
     if (sign === '?' && m) return sent.slice(0, m.index) + ', ¿' + sent.slice(m.index).replace(/^,\s+/, '');
     return open + sent;
   }
-  function puntuar(t, final){
+  // tone (v4.5): entonación medida por la app en la voz: 'q' la voz subió al final (pregunta),
+  // 'e' más fuerte y aguda que lo habitual (exclamación). Tiene prioridad sobre el punto final.
+  function puntuar(t, final, tone){
     t = String(t || '').replace(/\s+/g, ' ').trim();
     if (!t) return t;
     t = t.replace(/\s+([.,;:!?])/g, '$1');                         // sin espacio antes de los signos
     const parts = t.match(/.+?(?:[.!?…]+(?=\s|$)|$)/g) || [t];     // oraciones con su signo final (no corta «5.30»)
     const out = parts.map((p, i) => {
       let x = p.trim(); if (!x) return '';
+      if (final && i === parts.length - 1 && (tone === 'q' || tone === 'e')) {
+        const sign = tone === 'q' || INTERROG.test(x.replace(/^[¿¡]/, '')) ? '?' : '!';   // «cómo estás» dicho fuerte sigue siendo pregunta
+        if (!/[?!]$/.test(x)) x = x.replace(/[.…]+$/, '') + sign;
+      }
       const end = x.match(/[.!?…]+$/);
       if (end && /[?!]/.test(end[0])) x = abrirSigno(x, end[0].includes('?') ? '?' : '!');
       else if (!end && final && i === parts.length - 1) x = INTERROG.test(x.replace(/^[¿¡]/, '')) ? abrirSigno(x + '?', '?') : x + '.';
@@ -785,6 +792,7 @@
 
   function hostShowFinal(text){
     const cap = $('captions'), interim = $('interim');
+    const h = $('hint'); if (h && !h.dataset.warn) h.style.display = 'none';   // la ayuda se oculta al llegar el primer texto
     addFinalLine(cap, interim, text, MAX_LINES);
     fitCurrent();
   }
@@ -888,7 +896,7 @@
     const d = $('diag'); if (!d) return;
     d.textContent = 'Diagnóstico (app' + (nrtc ? ', llamada nativa' + (nativeAec === null ? '' : nativeAec ? ', eco: teléfono' : ', eco: WebRTC') : '') + '): ' +
       (nativeEngine || '—') + ' · sesiones ' + diag.starts + ' · voz ' + diag.speech +
-      ' · resultados ' + diag.results + ' · enviados ' + sentFinals + (diag.flushed ? ' · rescatados ' + diag.flushed : '') + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '') + (camInfo ? ' · ' + camInfo : '') + (audioInfo ? ' · ' + audioInfo : '');
+      ' · resultados ' + diag.results + ' · enviados ' + sentFinals + ' · entonación ¿? ' + (diag.toneQ || 0) + ' ¡! ' + (diag.toneE || 0) + (diag.flushed ? ' · rescatados ' + diag.flushed : '') + ' · sin voz ' + diag.noSpeech + ' · error ' + diag.lastErr + (nativeApi ? ' · Android API ' + nativeApi : '') + (camInfo ? ' · ' + camInfo : '') + (audioInfo ? ' · ' + audioInfo : '');
   }
   function startNativeRecognition(){
     wantRec = true;
@@ -900,7 +908,9 @@
       onRecognized();
       if (m.kind === 'final') {
         // v4.0: no se descartan frases repetidas (antes «sí, sí» dicho dos veces se perdía)
-        t = puntuar(t, true);
+        t = puntuar(t, true, m.tone);
+        if (m.tone === 'q') diag.toneQ = (diag.toneQ || 0) + 1;
+        if (m.tone === 'e') diag.toneE = (diag.toneE || 0) + 1;
         hostShowFinal(t); send({ t: 'final', text: t.slice(0, MAX_TEXT) });
         if (m.flush) diag.flushed = (diag.flushed || 0) + 1;
         showInterim('');
