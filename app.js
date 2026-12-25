@@ -1,4 +1,4 @@
-/* Palabra Clara v4.9 - videollamada con subtítulos */
+/* Palabra Clara v4.10 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.9';
+  const APP_VERSION = '4.10';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
   const MAX_LINES = 1;            // v4.8: solo la frase actual (en tiempo real); no quedan frases anteriores
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -127,7 +127,13 @@
   // Eventos de la llamada nativa
   function onNativeRtc(m){
     if (m.k === 'ready') { nativeAec = !!m.aec; clog('Llamada nativa lista · cancelación de eco del teléfono: ' + (m.aec ? 'sí' : 'no (se usa la de WebRTC)') + ' · supresión de ruido: ' + (m.ns ? 'sí' : 'no')); renderAnyDiag(); return; }
-    if (m.k === 'cam') { camInfo = String(m.s || '').slice(0, 60); renderAnyDiag(); return; }
+    if (m.k === 'cam') {
+      camInfo = String(m.s || '').slice(0, 80); renderAnyDiag();
+      if (!/^cámara \d/.test(camInfo)) clog('Cámara: ' + camInfo);       // cambios y errores al registro (no el tamaño)
+      const b = $('btnCamSwitch'); if (b && /trasera|frontal/.test(camInfo)) b.textContent = /trasera/.test(camInfo) && !/no hay/.test(camInfo) ? 'Cámara frontal' : 'Cámara trasera';
+      return;
+    }
+    if (m.k === 'camlist') { clog('Cámaras del teléfono: ' + String(m.s || '').slice(0, 160)); return; }
     if (m.k === 'err') { clog('Llamada nativa: ' + String(m.s || '?').slice(0, 120)); return; }
     if (nativeHandlers.rtc) nativeHandlers.rtc(m);
   }
@@ -732,7 +738,7 @@
       if (t.enabled) startRecognition(); else stopRecognition();
     };
     const hang = document.createElement('button'); hang.className = 'hang'; hang.textContent = 'Colgar'; hang.onclick = hangUp;
-    const cam = document.createElement('button'); cam.textContent = 'Cámara'; cam.setAttribute('aria-label', 'Cambiar cámara'); cam.onclick = switchCamera;
+    const cam = document.createElement('button'); cam.id = 'btnCamSwitch'; cam.textContent = nrtc ? 'Cámara trasera' : 'Cámara'; cam.setAttribute('aria-label', 'Cambiar cámara'); cam.onclick = switchCamera;
     if (!nrtc) startCamWatch();                        // en la llamada nativa la cámara la vigila la app
     if (nrtc) $('captions').before($('pill'));          // el video nativo cubre el recuadro: el aviso va bajo el video
     if (NATIVE) {

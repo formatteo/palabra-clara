@@ -347,6 +347,16 @@ class NativeRtc(
     fun switchCamera() {
         exec.execute {
             val cap = capturer ?: return@execute
+            // v4.10: se elige directamente una cámara del lado contrario. Antes se pasaba a la «siguiente» de la
+            // lista; en teléfonos con varias cámaras frontales (o lógicas) eso podía volver a una frontal.
+            val en = Camera2Enumerator(act)
+            val names = en.deviceNames
+            val target = names.firstOrNull { if (front) en.isBackFacing(it) else en.isFrontFacing(it) }
+            emitJson(JSONObject().put("k", "camlist").put("s", names.joinToString(" ") { it + (if (en.isFrontFacing(it)) "(frontal)" else if (en.isBackFacing(it)) "(trasera)" else "(otra)") }))
+            if (target == null) {
+                emitJson(JSONObject().put("k", "cam").put("s", "no hay cámara " + (if (front) "trasera" else "frontal")))
+                return@execute
+            }
             cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFront: Boolean) {
                     front = isFront
@@ -354,9 +364,9 @@ class NativeRtc(
                     emitJson(JSONObject().put("k", "cam").put("s", if (isFront) "cámara frontal" else "cámara trasera"))
                 }
                 override fun onCameraSwitchError(err: String?) {
-                    emitJson(JSONObject().put("k", "cam").put("s", "no se pudo cambiar la cámara"))
+                    emitJson(JSONObject().put("k", "cam").put("s", "no se pudo cambiar la cámara: " + (err ?: "?")))
                 }
-            })
+            }, target)
         }
     }
 
