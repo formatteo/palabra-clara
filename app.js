@@ -1,4 +1,4 @@
-/* Palabra Clara v4.10 - videollamada con subtítulos */
+/* Palabra Clara v4.11 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.10';
+  const APP_VERSION = '4.11';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
   const MAX_LINES = 1;            // v4.8: solo la frase actual (en tiempo real); no quedan frases anteriores
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -481,6 +481,7 @@
     clearInterval(meterTimer); if (meterSrc) { try { meterSrc.disconnect(); } catch {} meterSrc = null; }
     const wasGuest = role === 'guest';
     role = null;
+    clearTimeout(clearTimer);
     $('captions').innerHTML = ''; sentFinals = 0; nativeMuted = false; diag.flushed = 0;
     guestCamOn = false; remoteCamOn = true; $('videos').classList.remove('selfoff', 'remoteoff');
     if ($('pill').parentNode !== $('videos')) $('videos').insertBefore($('pill'), $('tapAudio'));
@@ -783,6 +784,23 @@
     interim.after(d);
     const lines = cap.querySelectorAll('.line');
     if (lines.length > max) lines[lines.length - 1].remove();
+    scheduleClear(d, text);
+  }
+  // v4.11: la frase terminada se borra sola. Tiempo según el largo: 4 s + 0,3 s por palabra, máximo 10 s.
+  // Si usted vuelve a hablar antes, la frase nueva la reemplaza como siempre.
+  const CLEAR_BASE_MS = 4000, CLEAR_PER_WORD_MS = 300, CLEAR_MAX_MS = 10000;
+  let clearTimer = null;
+  function clearDelay(text){
+    const words = String(text).trim().split(/\s+/).filter(Boolean).length;
+    return Math.min(CLEAR_MAX_MS, CLEAR_BASE_MS + CLEAR_PER_WORD_MS * words);
+  }
+  function scheduleClear(line, text){
+    clearTimeout(clearTimer);
+    clearTimer = setTimeout(() => {
+      if (!line.isConnected) return;
+      line.classList.add('fade');
+      setTimeout(() => line.remove(), 400);
+    }, clearDelay(text));
   }
   function showInterim(t){
     const el = $('interim'); if (!el) return;
