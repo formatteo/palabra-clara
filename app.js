@@ -1,4 +1,4 @@
-/* Palabra Clara v4.11 - videollamada con subtítulos */
+/* Palabra Clara v4.12 - videollamada con subtítulos */
 (() => {
   'use strict';
 
@@ -6,7 +6,7 @@
   const ID_PREFIX = 'teleo-cl-';           // prefijo de sala en el servidor de señalización
   const LANG = 'es-CL';                    // idioma del reconocimiento de voz
   const LOCAL_LANGS = ['es-CL', 'es-US', 'es-ES', 'es']; // variantes a probar en el teléfono
-  const APP_VERSION = '4.11';
+  const APP_VERSION = '4.12';
   // v4.3: en pantalla solo la frase actual (amarilla, arriba) y la anterior (gris, abajo). Sin desplazar nada.
   const MAX_LINES = 1;            // v4.8: solo la frase actual (en tiempo real); no quedan frases anteriores
   const MAX_TEXT = 500;                    // largo máximo aceptado por mensaje de subtítulo
@@ -786,13 +786,16 @@
     if (lines.length > max) lines[lines.length - 1].remove();
     scheduleClear(d, text);
   }
-  // v4.11: la frase terminada se borra sola. Tiempo según el largo: 4 s + 0,3 s por palabra, máximo 10 s.
+  // v4.12: la frase terminada se borra sola según su largo, con criterios de guías de subtitulado:
+  //  - 12 caracteres por segundo (regla de los seis segundos; más lento que los 14 c/s sugeridos para adultos mayores);
+  //  - mínimo 2 s (pauta de subtitulado para personas sordas o con pérdida auditiva: al menos 2 s por línea);
+  //  - máximo 7 s (duración máxima por subtítulo de Netflix y la BBC).
   // Si usted vuelve a hablar antes, la frase nueva la reemplaza como siempre.
-  const CLEAR_BASE_MS = 4000, CLEAR_PER_WORD_MS = 300, CLEAR_MAX_MS = 10000;
+  const CLEAR_CPS = 12, CLEAR_MIN_MS = 2000, CLEAR_MAX_MS = 7000;
   let clearTimer = null;
   function clearDelay(text){
-    const words = String(text).trim().split(/\s+/).filter(Boolean).length;
-    return Math.min(CLEAR_MAX_MS, CLEAR_BASE_MS + CLEAR_PER_WORD_MS * words);
+    const chars = String(text).trim().length;
+    return Math.min(CLEAR_MAX_MS, Math.max(CLEAR_MIN_MS, Math.round(chars / CLEAR_CPS * 1000)));
   }
   function scheduleClear(line, text){
     clearTimeout(clearTimer);
